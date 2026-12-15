@@ -1,7 +1,7 @@
 # Починка обложек библиотеки (`tools/artwork_fix.py`) — b018, срез S1
 
 Источник: `itl-player/docs/ARTWORK.md` (копия, 2026-12-15). Код живёт в
-`itl-player/tools/artwork_fix.py`.
+`tools/artwork_fix.py` этого репозитория.
 
 **Зачем.** Rufin рисует только embedded-обложки (`covr`/`APIC`/`PICTURE`
 из самих файлов); треки, у которых арт есть лишь в кэше/магазине iTunes,
@@ -16,7 +16,7 @@ FUNDAMENTALS.md §9). Решение владельца D-2: обложка вс
 теги медиафайлов (mutagen) и ведёт лог. Кэш `.itc2` только читается,
 никогда не правится.
 
-## Команды (из корня itl-player)
+## Команды (из корня репозитория)
 
 ```bash
 python3 tools/artwork_fix.py enumerate "<iTunes Library.itl>" \

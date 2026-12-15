@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# IDE / notebook scratch
+.idea/
+.ipynb_checkpoints/
+
+# Local scratch / dumps
+/tmp/
+*.itl.copy
+itl_body.bin
+# dev-library copy for the tests (real library data, never commit)
+tests/test_library.itl
+
+# live-device DB dump (device data, see itl-player tests/ipod-db/README.md)
+/tests/ipod-db/
+
+# venv for the webapp
+.venv/

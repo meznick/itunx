@@ -1,0 +1,905 @@
+#!/usr/bin/env python3
+"""ITL Explorer: read-only web UI for an iTunes Library.itl file.
+
+FastAPI backend serving the envelope header, the top-level ``msdh``
+sections, the mith/mhoh track records and hex dumps of the decrypted body.
+All parsing is shared with the notebook and the CLI: ``app.parser``
+decrypts the file, walks the sections and parses the track records;
+the verified field map (``app.__init__``) drives the structure tree.
+
+The library file is only ever read, never written. Byte offsets are
+honest about their address space: the envelope header lives at real file
+offsets, everything inside the body is addressed in the decrypted body
+(compressed + encrypted bytes do not map 1:1 to file positions).
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import re
+import struct
+import sys
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from app import MITH_BY_NAME, MITH_FIELDS, MHOH_TYPES
+from app.utils import mac_epoch_to_dt
+from app.parser import ITL
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.sections.mith import MITH
+
+
+DEFAULT_ITL = "/nvme2tb/iTunes/iTunes Library.itl"
+STATIC_DIR = Path(__file__).resolve().parent / "app" / "static"
+
+HEX_DEFAULT = 512
+HEX_MAX = 8192
+
+# Logical category of a top-level section; drives the donut and file map.
+CATEGORIES = {
+    "mfdh": "metadata",
+    "mhgh": "metadata",
+    "mlah": "metadata",
+    "mlih": "metadata",
+    "mlth": "tracks",
+    "mlph": "playlists",
+    "mlqh": "other",
+    "stsh": "other",
+    "mlsh": "other",
+    "mlrh": "other",
+    "raw_xml": "other",
+    "raw_file": "other",
+}
+
+# Section kinds whose child header field at +8 is an item count (verified
+# for mlth; mlah/mlih/mlph match the envelope counts).
+COUNT_KINDS = {"mlth", "mlah", "mlih", "mlph"}
+
+COUNT_LABELS = {
+    ("mlth", 1): "tracks",
+    ("mlth", 13): "purchased items",
+    ("mlah", None): "albums",
+    ("mlih", None): "artists",
+    ("mlph", 2): "playlists",
+    ("mlph", 14): "items",
+}
+
+SECTION_TITLES = {
+    "mfdh": "Library Database Header",
+    "mhgh": "Library Info",
+    "mlah": "Albums",
+    "mlih": "Artists",
+    "mlqh": "mlqh Section",
+    "stsh": "stsh Section",
+    "mlsh": "mlsh Section",
+    "mlrh": "mlrh Section",
+    "raw_xml": "Raw XML Blob",
+    "raw_file": "Raw File Blob",
+}
+
+SECTION_CONTENTS = {
+    "mfdh": [
+        "Global library state",
+        "Embedded per-track play-state plists",
+        "Library counters and timestamps",
+    ],
+    "mhgh": [
+        "Library settings",
+        "Media folder field (type 511)",
+        "Library persistent id",
+    ],
+    "mlah": [
+        "One miah record per album",
+        "Album rating (+0x28) with explicit/computed flags (+0x29)",
+        "Sort keys recomputed by iTunes on save",
+    ],
+    "mlih": ["One miih record per artist"],
+    "mlth": [
+        "One mith fixed header per track",
+        "Per-track strings as mhoh elements",
+        "Item count lives in the mlth header at +8",
+    ],
+    "mlph": [
+        "miph playlist records",
+        "Membership entries and smart-playlist criteria",
+        "miph layout not parsed yet (NOTES §19)",
+    ],
+    "mlqh": ["Unexplored section"],
+    "stsh": ["Unexplored section"],
+    "mlsh": ["Unexplored section"],
+    "mlrh": ["Unexplored section"],
+    "raw_xml": ["Embedded XML payload"],
+    "raw_file": ["Embedded file payload"],
+}
+
+
+def build_mfdh_fields(mfdh) -> list[dict]:
+    """Parsed mfdh block fields with values; gaps become unknown ranges.
+
+    The mfdh block is the little-endian mirror of the envelope header plus
+    library counters. ``mfdh`` is the parsed ``MFDH`` object (see
+    ``app/sections/mfdh.py``); offsets are relative to the block start, i.e.
+    the section payload. Unknown fields carry their raw values; their
+    cross-checks against the envelope are asserted in ``MFDH.__init__``.
+    """
+
+    entries = [
+        ("magic", "Magic", 0x00, 4, "ASCII", "mfdh"),
+        ("header_len", "Header length", 0x04, 4, "LE u32", f"{mfdh.header_len} bytes"),
+        (
+            "uncompressed_len",
+            "Uncompressed length",
+            0x08,
+            4,
+            "LE u32",
+            f"{mfdh.uncompressed_len:,} bytes (body + 144)",
+        ),
+        ("unknown_0C", "Unknown 0x0C", 0x0C, 4, "LE u32", f"0x{mfdh.unknown_0C:08X}"),
+        ("itunes_version_len", "iTunes version length", 0x10, 1, "u8", str(mfdh.itunes_version_len)),
+        (
+            "itunes_version",
+            "iTunes version",
+            0x11,
+            0x30 - 0x11,
+            "ASCII, zero-padded",
+            mfdh.itunes_version,
+        ),
+        ("msdh_count", "msdh sections", 0x30, 4, "LE u32", str(mfdh.msdh_count)),
+        ("library_pid", "Library persistent ID", 0x34, 8, "LE u64", f"0x{mfdh.library_pid:016X}"),
+        ("unknown_3C", "Unknown 0x3C", 0x3C, 4, "LE u32", f"0x{mfdh.unknown_3C:08X}"),
+        ("unknown_40", "Unknown 0x40", 0x40, 4, "LE u32", f"0x{mfdh.unknown_40:08X}"),
+        ("track_count", "Tracks", 0x44, 4, "LE u32", str(mfdh.track_count)),
+        ("playlist_count", "Playlists", 0x48, 4, "LE u32", str(mfdh.playlist_count)),
+        ("album_count", "Albums", 0x4C, 4, "LE u32", str(mfdh.album_count)),
+        ("unknown_50", "Unknown 0x50", 0x50, 4, "LE u32", f"0x{mfdh.unknown_50:08X}"),
+        ("artist_count", "Artists", 0x54, 4, "LE u32", str(mfdh.artist_count)),
+        ("unknown_58", "Unknown 0x58", 0x58, 4, "LE u32", f"0x{mfdh.unknown_58:08X}"),
+        ("crypt_len", "Encrypted prefix", 0x5C, 4, "LE u32", f"{mfdh.crypt_len:,} bytes"),
+        (
+            "timezone_offset_sec",
+            "Timezone offset",
+            0x64,
+            4,
+            "LE i32",
+            f"{mfdh.timezone_offset_sec:+d} s",
+        ),
+        ("unknown_68", "Unknown 0x68", 0x68, 8, "LE u64", f"0x{mfdh.unknown_68:016X}"),
+        (
+            "lib_update_timestamp",
+            "Last update",
+            0x70,
+            4,
+            "LE u32 (mac epoch)",
+            mac_epoch_to_dt(mfdh.lib_update_timestamp).strftime("%Y-%m-%d %H:%M:%S"),
+        ),
+    ]
+    fields = [
+        {
+            "name": name,
+            "label": label,
+            "offset": offset,
+            "length": width,
+            "type": typ,
+            "value": value,
+            "unknown": name.startswith("unknown_"),
+        }
+        for name, label, offset, width, typ, value in entries
+    ]
+    fields.sort(key=lambda field: field["offset"])
+    filled: list[dict] = []
+    cursor = 0
+    for field in fields:
+        if field["offset"] > cursor:
+            filled.append(_unknown_mfdh_range(cursor, field["offset"] - cursor))
+        filled.append(field)
+        cursor = max(cursor, field["offset"] + field["length"])
+    if cursor < mfdh.LEN:
+        filled.append(_unknown_mfdh_range(cursor, mfdh.LEN - cursor))
+    return filled
+
+
+def _unknown_mfdh_range(offset: int, length: int) -> dict:
+    return {
+        "name": f"unknown_{offset:02X}",
+        "label": "Unknown",
+        "offset": offset,
+        "length": length,
+        "type": "reserved / unknown bytes",
+        "value": f"0x{offset:02X}-0x{offset + length - 1:02X} · {length} B",
+        "unknown": True,
+    }
+
+
+def build_msdh_fields(sec) -> list[dict]:
+    """The 96-byte msdh wrapper that opens every top-level body section.
+
+    Only four real fields exist (magic, header length, total length,
+    subtype); bytes 0x10..0x60 are zero in every section of the reference
+    library and surface as one unknown range. Offsets are relative to the
+    section start, so the wrapper sits at the very beginning of the
+    section's hex window.
+    """
+
+    entries = [
+        ("magic", "Magic", 0x00, 4, "ASCII", "msdh"),
+        ("header_len", "Header length", 0x04, 4, "LE u32", f"{sec.header_len} bytes"),
+        ("total_len", "Total length", 0x08, 4, "LE u32", f"{sec.total_len:,} bytes"),
+        ("subtype", "Subtype", 0x0C, 4, "LE u32", f"{sec.subtype} ({sec.kind})"),
+    ]
+    fields = [
+        {
+            "name": name,
+            "label": label,
+            "offset": offset,
+            "length": width,
+            "type": typ,
+            "value": value,
+            "unknown": False,
+        }
+        for name, label, offset, width, typ, value in entries
+    ]
+    fields.sort(key=lambda field: field["offset"])
+    filled: list[dict] = []
+    cursor = 0
+    for field in fields:
+        if field["offset"] > cursor:
+            filled.append(_unknown_msdh_range(cursor, field["offset"] - cursor))
+        filled.append(field)
+        cursor = max(cursor, field["offset"] + field["length"])
+    if cursor < sec.header_len:
+        filled.append(_unknown_msdh_range(cursor, sec.header_len - cursor))
+    return filled
+
+
+def _unknown_msdh_range(offset: int, length: int) -> dict:
+    return {
+        "name": f"unknown_{offset:02X}",
+        "label": "Unknown",
+        "offset": offset,
+        "length": length,
+        "type": "zero padding",
+        "value": f"0x{offset:02X}-0x{offset + length - 1:02X} · {length} B · all zero",
+        "unknown": True,
+    }
+
+# Curated order for the tree: the template's first nodes are fixed
+# fields and the mhoh strings, then everything else by offset.
+CURATED = ["track_id", "name", "artist", "album", "play_count", "rating"]
+MHOH_ORDER = [2, 4, 3, 5, 12, 27, 14, 8, 30, 31, 32, 11, 13]
+
+
+def build_track_fields() -> list[dict]:
+    entries: list[dict] = []
+    seen: set[str] = set()
+
+    def fixed(spec) -> None:
+        entries.append(
+            {
+                "name": spec.name,
+                "source": "mith",
+                "offset": spec.offset,
+                "width": spec.width,
+                "type": spec.type,
+                "note": spec.note,
+            }
+        )
+        seen.add(spec.name)
+
+    def text(name: str, mhoh_type: int) -> None:
+        entries.append(
+            {
+                "name": name,
+                "source": "mhoh",
+                "mhoh_type": mhoh_type,
+                "type": "mhoh string",
+                "note": None,
+            }
+        )
+        seen.add(name)
+
+    # Curated entries reference either a fixed offset or an mhoh type.
+    curated_text = {"name": 2, "artist": 4, "album": 3}
+    for name in CURATED:
+        if name in curated_text:
+            text(name, curated_text[name])
+        else:
+            fixed(MITH_BY_NAME[name])
+
+    for spec in sorted(MITH_FIELDS, key=lambda field: field.offset):
+        if spec.name not in seen:
+            fixed(spec)
+
+    for mhoh_type in MHOH_ORDER:
+        name = MHOH_TYPES.get(mhoh_type)
+        if not name or name in seen:
+            continue
+        text(name, mhoh_type)
+
+    return entries
+
+
+TRACK_FIELDS = build_track_fields()
+
+
+def section_title(kind: str, subtype: int) -> str:
+    if kind == "mlth":
+        return "Purchased Tracks" if subtype == 13 else "Tracks"
+    if kind == "mlph":
+        return "Secondary Playlists" if subtype == 14 else "Playlists"
+    return SECTION_TITLES.get(kind, kind.replace("_", " ").title())
+
+
+def count_label(kind: str, subtype: int) -> str:
+    return (
+        COUNT_LABELS.get((kind, subtype))
+        or COUNT_LABELS.get((kind, None))
+        or "items"
+    )
+
+
+def format_bytes(n: int) -> str:
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    if n < 1024 ** 3:
+        return f"{n / 1024 ** 2:.1f} MB"
+    return f"{n / 1024 ** 3:.2f} GB"
+
+
+# Order and labels for the per-track property list.
+TRACK_DISPLAY_ORDER = [
+    "track_id",
+    "name",
+    "artist",
+    "album",
+    "album_artist",
+    "genre",
+    "composer",
+    "grouping",
+    "comment",
+    "track_number",
+    "track_count",
+    "disc_number",
+    "year",
+    "total_time_ms",
+    "size_bytes",
+    "play_count",
+    "play_count_dup",
+    "skip_count",
+    "play_date",
+    "date_added",
+    "rating",
+    "volume_adjustment",
+    "soundcheck",
+    "content_rating",
+    "artwork_key",
+    "location_uri",
+    "location_path",
+    "sort_name",
+    "sort_album",
+    "sort_artist",
+]
+
+FIELD_LABELS = {
+    "track_id": "Track ID",
+    "size_bytes": "Size",
+    "total_time_ms": "Duration",
+    "track_number": "Track number",
+    "track_count": "Track count",
+    "year": "Year",
+    "volume_adjustment": "Volume adjustment",
+    "play_count": "Play count",
+    "soundcheck": "Sound Check",
+    "play_count_dup": "Play count (duplicate)",
+    "play_date": "Last played",
+    "disc_number": "Disc number",
+    "rating": "Rating",
+    "date_added": "Date added",
+    "skip_count": "Skip count",
+    "content_rating": "Content rating",
+    "artwork_key": "Persistent ID / artwork key",
+    "name": "Name",
+    "artist": "Artist",
+    "album": "Album",
+    "album_artist": "Album artist",
+    "genre": "Genre",
+    "composer": "Composer",
+    "grouping": "Grouping",
+    "comment": "Comment",
+    "sort_name": "Sort name",
+    "sort_album": "Sort album",
+    "sort_artist": "Sort artist",
+    "location_uri": "Location (URI)",
+    "location_path": "Location (path)",
+}
+
+CONTENT_RATING_BITS = {
+    0x01: "store explicit",
+    0x02: "clean",
+    0x04: "manual explicit",
+}
+
+
+class Explorer:
+    """Parses one .itl file and serves structure-level views of it."""
+
+    def __init__(self, path: Path):
+        self.path = Path(path).expanduser()
+        self.raw = self.path.read_bytes()
+        self.itl = ITL(self.raw)
+        self.header = self.itl.header
+        self.body = self.itl.body
+        self._section_payload = self._build_sections()
+        self._tracks_cache: dict[int, list[dict]] = {}
+
+    # -- parsing helpers -------------------------------------------------
+
+    def _first_item(self, index: int) -> int | None:
+        """Offset of the first mith/miph record of a list section."""
+        offsets = self.itl.msdh_sections[index].item_offsets()
+        return offsets[0] if offsets else None
+
+    def _field_range(self, index: int, name: str) -> tuple[int, int] | None:
+        first = self.itl.msdh_sections[index].first_item
+        if first is None:
+            return None
+        return first.field_range(name)
+
+    # -- header fields ---------------------------------------------------
+
+    def header_fields(self) -> list[dict]:
+        """Envelope fields with byte ranges; uncovered gaps become unknown."""
+        h = self.header
+        entries = [
+            ("magic", "Magic", 0x00, 4, "ASCII", "hdfm"),
+            ("header_len", "Header length", 0x04, 4, "BE u32", f"{h.header_len} bytes"),
+            ("lib_len", "File length", 0x08, 4, "BE u32", f"{h.lib_len:,} bytes"),
+            ("lib_version", "Library version", 0x0C, 4, "BE u32", f"0x{h.lib_version:08X}"),
+            ("itunes_version_len", "iTunes version length", 0x10, 1, "u8", str(h.itunes_version_len)),
+            (
+                "itunes_version",
+                "iTunes version",
+                0x11,
+                0x30 - 0x11,
+                "ASCII, zero-padded",
+                h.itunes_version,
+            ),
+            ("msdh_count", "msdh sections", 0x30, 4, "BE u32", str(h.msdh_count)),
+            ("library_pid", "Library persistent ID", 0x34, 8, "BE u64", f"{h.library_pid:016X}"),
+            ("track_count", "Tracks", 0x44, 4, "BE u32", str(h.track_count)),
+            ("playlist_count", "Playlists", 0x48, 4, "BE u32", str(h.playlist_count)),
+            ("album_count", "Albums", 0x4C, 4, "BE u32", str(h.album_count)),
+            ("artist_count", "Artists", 0x54, 4, "BE u32", str(h.artist_count)),
+            ("crypt_len", "Encrypted prefix", 0x5C, 4, "BE u32", f"{h.crypt_len:,} bytes"),
+            (
+                "timezone_offset_sec",
+                "Timezone offset",
+                0x64,
+                4,
+                "BE i32",
+                f"{h.timezone_offset_sec:+d} s",
+            ),
+            (
+                "lib_update_timestamp",
+                "Last update",
+                0x70,
+                4,
+                "BE u32 (mac epoch)",
+                mac_epoch_to_dt(h.lib_update_timestamp).strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                ),
+            ),
+        ]
+        fields = [
+            {
+                "name": name,
+                "label": label,
+                "offset": offset,
+                "length": width,
+                "type": typ,
+                "value": value,
+                "unknown": False,
+            }
+            for name, label, offset, width, typ, value in entries
+        ]
+
+        # Mark every uncovered byte range as unknown instead of guessing.
+        fields.sort(key=lambda field: field["offset"])
+        filled: list[dict] = []
+        cursor = 0
+        for field in fields:
+            if field["offset"] > cursor:
+                filled.append(self._unknown_header_range(cursor, field["offset"] - cursor))
+            filled.append(field)
+            cursor = max(cursor, field["offset"] + field["length"])
+        if cursor < h.header_len:
+            filled.append(self._unknown_header_range(cursor, h.header_len - cursor))
+        return filled
+
+    @staticmethod
+    def _unknown_header_range(offset: int, length: int) -> dict:
+        return {
+            "name": f"unknown_{offset:02X}",
+            "label": "Unknown",
+            "offset": offset,
+            "length": length,
+            "type": "reserved / unknown bytes",
+            "value": f"0x{offset:02X}-0x{offset + length - 1:02X} · {length} B",
+            "unknown": True,
+        }
+
+    # -- tracks (parsed lazily, on the first /api/tracks request) ---------
+
+    def tracks(self, index: int) -> list[dict]:
+        cached = self._tracks_cache.get(index)
+        if cached is not None:
+            return cached
+
+        sec = self.itl.msdh_sections[index]
+        if sec.kind != "mlth":
+            raise KeyError(f"section s{index} is not a track list")
+
+        tracks = []
+        for position, item in enumerate(sec.items):
+            fields = item.values
+            # Payload ranges of mhoh elements that do not follow the
+            # verified text layout, relative to the record start.
+            unknown = [
+                (mhoh_type, offset - item.offset, length)
+                for mhoh_type, offset, length in item.unknown
+            ]
+            tracks.append(
+                {
+                    "index": position,
+                    "offset": item.offset,
+                    "size": item.total_len,
+                    "id": fields["track_id"],
+                    "title": fields.get("name", ""),
+                    "artist": fields.get("artist", ""),
+                    "track_number": fields.get("track_number", 0),
+                    "fields": self._track_field_values(item, fields, unknown),
+                }
+            )
+
+        self._tracks_cache[index] = tracks
+        return tracks
+
+    def _track_field_values(
+        self,
+        item: MITH,
+        fields: dict,
+        unknown: list[tuple[int, int, int]],
+    ) -> list[dict]:
+        out: list[dict] = []
+
+        def add(label: str, value: str, rng: tuple[int, int] | None) -> None:
+            out.append(
+                {
+                    "label": label,
+                    "value": value,
+                    "offset": rng[0] - item.offset if rng is not None else None,
+                    "length": rng[1] if rng is not None else 0,
+                }
+            )
+
+        for name in TRACK_DISPLAY_ORDER:
+            if name not in fields:
+                continue
+            value = self._format_track_value(name, fields[name])
+            if value is None:
+                continue
+            label = FIELD_LABELS.get(name, name)
+            rng = item.field_range(name)
+            if rng is not None:
+                add(label, value, rng)
+            else:
+                add(label, value, None)
+
+        for mhoh_type, relative, length in unknown:
+            out.append(
+                {
+                    "label": f"Unknown mhoh (type {mhoh_type})",
+                    "value": f"unparsed payload · {length} B",
+                    "offset": relative,
+                    "length": length,
+                }
+            )
+        return out
+
+    @staticmethod
+    def _format_track_value(name: str, value) -> str | None:
+        if name in ("play_date", "date_added"):
+            if not value:
+                return None
+            return mac_epoch_to_dt(value).strftime("%Y-%m-%d %H:%M:%S")
+        if name == "total_time_ms":
+            seconds = int(value) // 1000
+            return f"{seconds // 60}:{seconds % 60:02d}"
+        if name == "size_bytes":
+            return format_bytes(int(value))
+        if name == "artwork_key":
+            return f"0x{int(value):016X}"
+        if name == "content_rating":
+            names = [label for bit, label in CONTENT_RATING_BITS.items() if value & bit]
+            suffix = " · " + ", ".join(names) if names else ""
+            return f"0x{int(value):02X}{suffix}"
+        if isinstance(value, str) and not value:
+            return None
+        return str(value)
+
+    # -- payloads --------------------------------------------------------
+
+    def _build_sections(self) -> list[dict]:
+        out = []
+        for index, sec in enumerate(self.itl.msdh_sections):
+            category = CATEGORIES.get(sec.kind, "other")
+            item_count = None
+            if sec.kind in COUNT_KINDS and sec.child is not None:
+                item_count = struct.unpack_from("<I", sec.payload, 8)[0]
+
+            first_item = self._first_item(index)
+            record_header_len = None
+            first_record_end = None
+            if first_item is not None:
+                record_header_len = struct.unpack_from("<I", self.body, first_item + 4)[0]
+                record_len = struct.unpack_from("<I", self.body, first_item + 8)[0]
+                first_record_end = first_item - sec.offset + record_len
+
+            fields = []
+            msdh_fields = []
+            for entry in build_msdh_fields(sec):
+                field = dict(entry)
+                field["first_offset"] = sec.offset + entry["offset"]
+                field["first_length"] = entry["length"]
+                msdh_fields.append(field)
+            if sec.kind == "mlth":
+                for entry in TRACK_FIELDS:
+                    field = dict(entry)
+                    rng = self._field_range(index, entry["name"])
+                    if rng is not None:
+                        field["first_offset"], field["first_length"] = rng
+                    fields.append(field)
+            elif sec.kind == "mfdh" and sec.inner_section is not None:
+                mfdh = sec.inner_section
+                for entry in build_mfdh_fields(mfdh):
+                    field = dict(entry)
+                    field["first_offset"] = sec.offset + sec.header_len + entry["offset"]
+                    field["first_length"] = entry["length"]
+                    fields.append(field)
+                # Payload beyond the parsed 144-byte block: embedded
+                # per-track play-state plists (NOTES §3.8).
+                if len(sec.payload) > mfdh.LEN:
+                    start = mfdh.LEN
+                    fields.append(
+                        {
+                            "name": "embedded_plists",
+                            "label": "Embedded play-state plists",
+                            "offset": start,
+                            "length": len(sec.payload) - start,
+                            "type": "serialized plists",
+                            "value": f"{len(sec.payload) - start} B (NOTES §3.8)",
+                            "unknown": True,
+                            "first_offset": sec.offset + sec.header_len + start,
+                            "first_length": len(sec.payload) - start,
+                        }
+                    )
+
+            out.append(
+                {
+                    "id": f"s{index}",
+                    "kind": sec.kind,
+                    "subtype": sec.subtype,
+                    "category": category,
+                    "offset": sec.offset,
+                    "end": sec.end,
+                    "size": sec.total_len,
+                    "header_len": sec.header_len,
+                    "child_magic": (
+                        sec.child.decode("ascii", "replace") if sec.child else None
+                    ),
+                    "item_count": item_count,
+                    "count_label": (
+                        count_label(sec.kind, sec.subtype)
+                        if item_count is not None
+                        else None
+                    ),
+                    "title": section_title(sec.kind, sec.subtype),
+                    "contents": SECTION_CONTENTS.get(sec.kind, ["Unexplored section"]),
+                    "msdh_fields": msdh_fields,
+                    "first_item_offset": first_item,
+                    "first_record_end": first_record_end,
+                    "record_header_len": record_header_len,
+                    "fields": fields,
+                }
+            )
+        return out
+
+    def sections(self) -> list[dict]:
+        return self._section_payload
+
+    def summary(self) -> dict:
+        h = self.header
+        mtime = dt.datetime.fromtimestamp(self.path.stat().st_mtime)
+        return {
+            "file": {
+                "name": self.path.name,
+                "path": str(self.path),
+                "size": len(self.raw),
+                "mtime": mtime.strftime("%Y-%m-%d %H:%M:%S"),
+            },
+            "header": {
+                "header_size": h.header_len,
+                "lib_version": f"0x{h.lib_version:08X}",
+                "itunes_version": h.itunes_version,
+                "library_pid": f"{h.library_pid:016X}",
+                "counts": {
+                    "tracks": h.track_count,
+                    "playlists": h.playlist_count,
+                    "albums": h.album_count,
+                    "artists": h.artist_count,
+                    "sections": h.msdh_count,
+                },
+                "timezone_offset_sec": h.timezone_offset_sec,
+                "update_timestamp": mac_epoch_to_dt(
+                    h.lib_update_timestamp
+                ).strftime("%Y-%m-%d %H:%M:%S"),
+                "fields": self.header_fields(),
+            },
+            "body": {
+                "compressed_size": len(self.raw) - h.header_len,
+                "decrypted_size": len(self.body),
+                "crypt_len": h.crypt_len,
+                "logical_size": h.header_len + len(self.body),
+            },
+        }
+
+    # -- hex view --------------------------------------------------------
+
+    def _hex_range(self, node: str) -> tuple[str, int, int]:
+        """(space, base offset, byte length) addressed by a node id."""
+        if node == "file":
+            return "file", 0, len(self.raw)
+        if node == "header":
+            return "file", 0, self.header.header_len
+        if node == "body":
+            return "body", 0, len(self.body)
+
+        track_match = re.fullmatch(r"s(\d+)-t-(\d+)", node)
+        if track_match:
+            index, position = int(track_match.group(1)), int(track_match.group(2))
+            try:
+                track = self.tracks(index)[position]
+            except (KeyError, IndexError):
+                raise KeyError(node)
+            return "body", track["offset"], track["size"]
+
+        match = re.fullmatch(r"s(\d+)(?:-(records|f-(.+)))?", node)
+        if not match:
+            raise KeyError(node)
+        index = int(match.group(1))
+        if index >= len(self.itl.msdh_sections):
+            raise KeyError(node)
+        sec = self.itl.msdh_sections[index]
+
+        if match.group(2) == "records":
+            item = self._first_item(index)
+            if item is not None:
+                tlen = struct.unpack_from("<I", self.body, item + 8)[0]
+                return "body", item, tlen
+            return "body", sec.offset, sec.total_len
+        if match.group(3):
+            rng = self._field_range(index, match.group(3))
+            if rng is not None:
+                return "body", rng[0], rng[1]
+        return "body", sec.offset, sec.total_len
+
+    def hex_dump(self, node: str, offset: int, length: int) -> dict:
+        space, base, total = self._hex_range(node)
+        if total <= 0:
+            offset = 0
+        else:
+            offset = min(offset, total)
+        start = base + offset
+        count = max(0, min(length, total - offset))
+        data = self.raw if space == "file" else self.body
+        chunk = data[start:start + count]
+        return {
+            "node": node,
+            "space": space,
+            "base": base,
+            "total": total,
+            "offset": offset,
+            "start": start,
+            "length": len(chunk),
+            "bytes": chunk.hex(),
+        }
+
+
+def create_app(itl_path: str | Path = DEFAULT_ITL) -> FastAPI:
+    explorer = Explorer(Path(itl_path))
+    app = FastAPI(title="ITL Explorer", docs_url=None, redoc_url=None)
+    app.state.explorer = explorer
+
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/health", include_in_schema=False)
+    def health() -> dict:
+        return {"status": "ok"}
+
+    @app.get("/api/summary")
+    def api_summary(request: Request) -> dict:
+        return request.app.state.explorer.summary()
+
+    @app.get("/api/sections")
+    def api_sections(request: Request) -> dict:
+        return {"sections": request.app.state.explorer.sections()}
+
+    @app.get("/api/tracks")
+    def api_tracks(request: Request, section: str = Query("s0")) -> dict:
+        explorer = request.app.state.explorer
+        match = re.fullmatch(r"s(\d+)", section)
+        if not match or int(match.group(1)) >= len(explorer.itl.msdh_sections):
+            raise HTTPException(status_code=404, detail=f"unknown section: {section}")
+        try:
+            tracks = explorer.tracks(int(match.group(1)))
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=404, detail=f"not a track section: {section}"
+            ) from exc
+        return {"section": section, "count": len(tracks), "tracks": tracks}
+
+    @app.get("/api/hex")
+    def api_hex(
+        request: Request,
+        node: str = Query("header"),
+        offset: int = Query(0, ge=0),
+        length: int = Query(HEX_DEFAULT, ge=1, le=HEX_MAX),
+    ) -> dict:
+        try:
+            return request.app.state.explorer.hex_dump(node, offset, length)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"unknown node: {node}") from exc
+
+    app.mount("/app/static", StaticFiles(directory=STATIC_DIR), name="static")
+    return app
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Read-only web UI for an iTunes Library.itl file",
+    )
+    parser.add_argument(
+        "--itl",
+        default=DEFAULT_ITL,
+        help=f"path to 'iTunes Library.itl' (default: {DEFAULT_ITL})",
+    )
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    args = parser.parse_args(argv)
+
+    try:
+        app = create_app(args.itl)
+    except FileNotFoundError:
+        raise SystemExit(f"library not found: {args.itl}")
+    except (ValueError, AssertionError) as exc:
+        raise SystemExit(f"cannot parse {args.itl}: {exc}")
+
+    import uvicorn
+
+    print(f"ITL Explorer: http://{args.host}:{args.port}")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

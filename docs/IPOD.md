@@ -4,22 +4,23 @@
 `itl-player/docs/LIBGPOD.md`. Устройство: iPod Video 5.5g, 240 ГБ flashmod,
 USB PID `05ac:1209`, серийник `000A2700162A97BB`. Все записи — только в
 копии; устройство смонтировано read-only на время исследования.
-Инструмент спайка — `tools/ipod_inspect.py`, раскладки сверены с
-исходниками libgpod 0.8.3.
+Инструмент спайка — `tools/ipod_inspect.py` (этот репозиторий), раскладки
+сверены с исходниками libgpod 0.8.3.
 
 ## 1. Геометрия и тест-стенд
 
 - **2К-сектора** (2Kn): p1 94М «Empty» (firmware/diagnostic), p2 FAT32
   (16К-кластеры). LBA0 — гибридный сектор: загрузочный код FAT32 VBR
   («Pod ME») + таблица разделов по стандартным MBR-офсетам.
-- Тест-стенд `itl-player/ipod/`: `raw/front.img` (первые 100 МиБ `/dev/sdb`,
-  после восстановления; `front-pre-restore.img` — до), sparse-образы
-  `test-device.img` / `test-device-30g.img` (метка «IPOD USER», серийник
-  0x5cfc2807) через `losetup -P -b 2048`. Рецепт сборки образа — в §20.
-- Живой дамп `tests/ipod-db/` (695 МБ, зеркало `iPod_Control/{iTunes,
-  Artwork,Device,Rufin}`, побайтовая сверка `MANIFEST.sha256`, в git не
-  попадает); `ipod_inspect.py --tree-root tests/ipod-db` работает без
-  монтирования.
+- Тест-стенд — образы в `itl-player/ipod/` (не копировались): `raw/front.img`
+  (первые 100 МиБ `/dev/sdb`, после восстановления; `front-pre-restore.img` —
+  до), sparse-образы `test-device.img` / `test-device-30g.img` (метка
+  «IPOD USER», серийник 0x5cfc2807) через `losetup -P -b 2048`. Рецепт
+  сборки образа — в NOTES §20.
+- Живой дамп `itl-player/tests/ipod-db/` (695 МБ, зеркало
+  `iPod_Control/{iTunes,Artwork,Device,Rufin}`, побайтовая сверка
+  `MANIFEST.sha256`, в git не попадает); `ipod_inspect.py --tree-root
+  <путь к ipod-db>` работает без монтирования.
 
 ## 2. SysInfo и модель
 

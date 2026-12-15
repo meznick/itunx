@@ -1,8 +1,8 @@
 # libgpod 0.8.3 — эталонная сборка для b007
 
 Источник: `itl-player/docs/LIBGPOD.md` (копия, 2026-12-15). Код харнессов
-(`tools/libgpod_check.c`, `tools/libgpod_offsets.c`) живёт в itl-player;
-образы — `itl-player/ipod/`.
+(`tools/libgpod_check.c`, `tools/libgpod_offsets.c`) — в этом репозитории;
+образы тест-стенда — `itl-player/ipod/`.
 
 Цель: иметь закреплённую по версии сборку libgpod (референсная реализация
 форматов iPod) с известным набором compile-time фич, чтобы сверять с ней
@@ -92,7 +92,7 @@ make -j$(nproc) && make install
 
 ## Проверка функций (read-only)
 
-Харнесс: `tools/libgpod_check.c` (в itl-player). Компиляция (zsh не сплитит
+Харнесс: `tools/libgpod_check.c`. Компиляция (zsh не сплитит
 `$(...)` — нужен `${=FLAGS}`):
 
 ```bash
@@ -102,7 +102,8 @@ gcc -o /tmp/opencode/libgpod-check/check tools/libgpod_check.c ${=FLAGS}
 ```
 
 Данные — ТОЛЬКО копии, не живое устройство. Быстрый путь: смонтировать
-`ipod/test-device-30g.img` (ro) и разложить копии в «фейковый под»:
+образ `itl-player/ipod/test-device-30g.img` (ro) и разложить копии в
+«фейковый под»:
 
 ```
 fakepod/iPod_Control/{iTunes/iTunesDB, Artwork/ArtworkDB, Artwork/*.ithmb, Device/*}

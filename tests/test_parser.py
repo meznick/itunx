@@ -1,0 +1,730 @@
+"""Tests for the ``app/parser.py`` parser and the ``app/sections`` records.
+
+Synthetic tests never touch a real library; the live-library tests are
+env-gated by ``ITL_TEST_PATH`` (the same convention as the Rust integration
+tests) and only read the file.
+
+Run with::
+
+    ITL_TEST_PATH="/path/to/iTunes Library.itl" \\
+        python3 -m unittest discover -s tests -v
+"""
+
+import os
+import struct
+import sys
+import unittest
+import zlib
+import datetime as dt
+from pathlib import Path
+
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+from app import (
+    MITH_FIELDS,
+    UNKNOWN_STATIC_4_0C,
+    UNKNOWN_STATIC_4_3C,
+    UNKNOWN_STATIC_4_40,
+    UNKNOWN_STATIC_4_50,
+    UNKNOWN_STATIC_4_6C,
+    MAX_CRYPT_LEN,
+)
+from app.parser import ITLHeader, ITL
+from app.sections.mfdh import MFDH
+from app.sections.mhoh import MHOH
+from app.sections.mith import MITH
+from app.sections.msdh import MSDH
+from app.utils import mac_epoch_to_dt
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT))
+
+
+def make_msdh(subtype: int, payload: bytes, header_len: int = 0x60) -> bytes:
+    """Build one little-endian msdh section for the synthetic tests."""
+    total_len = header_len + len(payload)
+    header = b"msdh" + struct.pack("<III", header_len, total_len, subtype)
+    header += b"\x00" * (header_len - len(header))
+    return header + payload
+
+
+def make_header() -> bytes:
+    """Build a minimal 144-byte big-endian envelope for header tests."""
+    raw = bytearray(0x90)
+    raw[0x00:0x04] = b"hdfm"
+    struct.pack_into(">I", raw, 0x04, 0x90)
+    struct.pack_into(">I", raw, 0x08, 1234)
+    struct.pack_into(">I", raw, 0x0C, 0x00430001)
+    version = b"12.13.10.3"
+    raw[0x10] = len(version)
+    raw[0x11:0x11 + len(version)] = version
+    struct.pack_into(">I", raw, 0x30, 14)
+    struct.pack_into(">Q", raw, 0x34, 0x1122334455667788)
+    struct.pack_into(">I", raw, 0x44, 3404)
+    struct.pack_into(">I", raw, 0x48, 25)
+    struct.pack_into(">I", raw, 0x4C, 629)
+    struct.pack_into(">I", raw, 0x54, 314)
+    struct.pack_into(">I", raw, 0x5C, 102400)
+    struct.pack_into(">i", raw, 0x64, 10800)
+    struct.pack_into(">I", raw, 0x70, 0xE1234567)
+    # Verified static bytes (app/__init__.py): the synthetic envelope must
+    # carry them or ITL.verify() rejects it.
+    struct.pack_into(">I", raw, 0x3C, UNKNOWN_STATIC_4_3C)
+    struct.pack_into(">I", raw, 0x40, UNKNOWN_STATIC_4_40)
+    struct.pack_into(">I", raw, 0x50, UNKNOWN_STATIC_4_50)
+    struct.pack_into(">I", raw, 0x6C, UNKNOWN_STATIC_4_6C)
+    return bytes(raw)
+
+
+def make_mfdh_block(envelope: ITLHeader, body_len: int, crypt_len: int) -> bytes:
+    """Build the 144-byte little-endian mfdh block matching ``envelope``."""
+    block = bytearray(0x90)
+    block[0x00:0x04] = b"mfdh"
+    struct.pack_into("<I", block, 0x04, 0x90)
+    struct.pack_into("<I", block, 0x08, body_len + 0x90)
+    struct.pack_into(
+        "<HH", block, 0x0C,
+        UNKNOWN_STATIC_4_0C >> 16, UNKNOWN_STATIC_4_0C & 0xFFFF,
+    )
+    version = envelope.itunes_version.encode("ascii")
+    block[0x10] = len(version)
+    block[0x11:0x11 + len(version)] = version
+    struct.pack_into("<I", block, 0x30, envelope.msdh_count)
+    struct.pack_into("<Q", block, 0x34, envelope.library_pid)
+    struct.pack_into("<I", block, 0x3C, UNKNOWN_STATIC_4_3C)
+    struct.pack_into("<I", block, 0x40, 0x0202)
+    struct.pack_into("<I", block, 0x44, envelope.track_count)
+    struct.pack_into("<I", block, 0x48, envelope.playlist_count)
+    struct.pack_into("<I", block, 0x4C, envelope.album_count)
+    struct.pack_into("<I", block, 0x50, 0x10038)
+    struct.pack_into("<I", block, 0x54, envelope.artist_count)
+    struct.pack_into(
+        "<I", block, 0x58, struct.unpack_from(">I", envelope.raw, 0x58)[0]
+    )
+    struct.pack_into("<I", block, 0x5C, crypt_len)
+    struct.pack_into("<i", block, 0x64, envelope.timezone_offset_sec)
+    struct.pack_into("<Q", block, 0x68, UNKNOWN_STATIC_4_6C)
+    struct.pack_into("<I", block, 0x70, envelope.lib_update_timestamp)
+    return bytes(block)
+
+
+def make_mhoh(
+    ftype: int,
+    text: str | None = None,
+    encoding: int = 3,
+    header_len: int = 0x18,
+) -> bytes:
+    """Build one mhoh element. ``text=None`` leaves an opaque payload."""
+    if text is None:
+        payload = b"\xde\xad\xbe\xef" * 4
+    else:
+        data = text.encode("utf-16-le" if encoding == 1 else "utf-8")
+        payload = struct.pack("<II", encoding, len(data)) + b"\x00" * 8 + data
+    head = b"mhoh" + struct.pack("<III", header_len, header_len + len(payload), ftype)
+    return head + b"\x00" * (header_len - len(head)) + payload
+
+
+def make_mith(
+    fields: dict[int, tuple[str, int]] | None = None,
+    mhohs: bytes = b"",
+    header_len: int = 0x2F4,
+) -> bytes:
+    """Build one mith record with the fixed header and mhoh children."""
+    header = bytearray(header_len)
+    header[0:4] = b"mith"
+    struct.pack_into("<I", header, 4, header_len)
+    struct.pack_into("<I", header, 8, header_len + len(mhohs))
+    for offset, (fmt, value) in (fields or {}).items():
+        struct.pack_into(fmt, header, offset, value)
+    return bytes(header) + mhohs
+
+
+def make_list_payload(records: bytes, header_len: int = 0x20) -> bytes:
+    """Build the mlth/mlph child header for ``records``."""
+    head = b"mlth" + struct.pack("<II", header_len, 1)
+    return head + b"\x00" * (header_len - len(head)) + records
+
+
+def make_synthetic_itl(track_payload: bytes | None = None) -> bytes:
+    """Build a complete in-memory library: mfdh plus one fake track section."""
+    envelope_bytes = bytearray(make_header())
+    struct.pack_into(">I", envelope_bytes, 0x30, 2)  # mfdh + track list
+
+    if track_payload is None:
+        track_payload = b"mlth" + struct.pack("<II", 0x20, 1) + bytes(range(64))
+
+    def build_body(crypt_len: int) -> bytes:
+        envelope = ITLHeader(bytes(envelope_bytes))
+        body_len = (0x60 + 0x90) + (0x60 + len(track_payload))
+        mfdh = make_mfdh_block(envelope, body_len, crypt_len)
+        return make_msdh(16, mfdh) + make_msdh(1, track_payload)
+
+    # Same fixpoint as the writer: the stored crypt_len is part of the
+    # compressed stream, so iterate until the derived value settles.
+    crypt_len = 0
+    for _ in range(8):
+        compressed = zlib.compress(build_body(crypt_len))
+        derived = min(MAX_CRYPT_LEN, len(compressed)) & ~0xF
+        if derived == crypt_len:
+            break
+        crypt_len = derived
+    else:  # pragma: no cover - the writer asserts the same property
+        raise AssertionError("crypt_len fixpoint did not settle")
+
+    struct.pack_into(">I", envelope_bytes, 0x5C, crypt_len)
+    struct.pack_into(">I", envelope_bytes, 0x08, 0x90 + len(compressed))
+
+    enc = Cipher(algorithms.AES(ITL.body_key), modes.ECB()).encryptor()
+    prefix = enc.update(compressed[:crypt_len]) + enc.finalize()
+    return bytes(envelope_bytes) + prefix + compressed[crypt_len:]
+
+
+class MSDHTests(unittest.TestCase):
+    def test_parses_header_child_and_payload(self):
+        payload = b"mlth" + b"\x00" * 8
+        sec = MSDH(make_msdh(1, payload), 0)
+
+        self.assertEqual(sec.offset, 0)
+        self.assertEqual(sec.header_len, 0x60)
+        self.assertEqual(sec.total_len, 0x60 + len(payload))
+        self.assertEqual(sec.end, len(make_msdh(1, payload)))
+        self.assertEqual(sec.subtype, 1)
+        self.assertEqual(sec.kind, "mlth")
+        self.assertEqual(sec.child, b"mlth")
+        self.assertEqual(sec.payload, payload)
+        self.assertEqual(len(sec.raw_header), 0x60)
+
+    def test_offset_is_respected(self):
+        prefix = b"\x00" * 7
+        # A minimal valid mhgh child: magic + 16-byte header, zero entries.
+        payload = b"mhgh" + struct.pack("<III", 16, 0, 0)
+        sec = MSDH(prefix + make_msdh(12, payload), len(prefix))
+
+        self.assertEqual(sec.offset, 7)
+        self.assertEqual(sec.kind, "mhgh")
+        self.assertEqual(sec.child, b"mhgh")
+
+    def test_raw_subtypes_have_no_child(self):
+        cases = ((19, b"<?xml version='1.0'?>"), (4, b"file://localhost/"))
+        for subtype, payload in cases:
+            with self.subTest(subtype=subtype):
+                sec = MSDH(make_msdh(subtype, payload), 0)
+                self.assertIsNone(sec.child)
+                self.assertEqual(sec.payload, payload)
+
+    def test_unknown_subtype_is_preserved(self):
+        sec = MSDH(make_msdh(99, b"junk"), 0)
+
+        self.assertEqual(sec.kind, "unknown_99")
+        self.assertEqual(sec.payload, b"junk")
+
+    def test_repr_formats_offsets_as_hex(self):
+        sec = MSDH(make_msdh(1, b"mlth"), 0)
+        text = repr(sec)
+
+        self.assertIn("'mlth'", text)
+        self.assertIn("offset=0x0", text)
+        self.assertIn("header_len=0x60", text)
+        self.assertIn("total_len=0x64", text)
+        self.assertIn("end=0x64", text)
+
+    def test_rejects_bad_magic(self):
+        raw = make_msdh(1, b"")
+        with self.assertRaises(AssertionError):
+            MSDH(b"nope" + raw[4:], 0)
+
+    def test_rejects_header_shorter_than_16(self):
+        raw = b"msdh" + struct.pack("<III", 8, 8, 1)
+        with self.assertRaises(AssertionError):
+            MSDH(raw, 0)
+
+    def test_rejects_section_past_end(self):
+        raw = make_msdh(1, b"")[:-1]
+        with self.assertRaises(AssertionError):
+            MSDH(raw, 0)
+
+    def test_items_parses_mith_records(self):
+        mith = make_mith(
+            fields={0x10: ("<I", 7)},
+            mhohs=make_mhoh(2, "One"),
+        )
+        payload = make_list_payload(mith)
+        sec = MSDH(make_msdh(1, payload), 0)
+
+        self.assertEqual(sec.item_count, 1)
+        self.assertEqual(sec.child_header_len, 0x20)
+        self.assertEqual(sec.item_offsets(), [0x60 + 0x20])
+
+        items = sec.items
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].fields["track_id"], 7)
+        self.assertEqual(items[0].values["name"], "One")
+        self.assertIs(sec.items, items)  # cached
+
+    def test_items_are_empty_outside_list_sections(self):
+        # A minimal valid mfdh child: magic + 144-byte header length field.
+        payload = b"mfdh" + struct.pack("<I", 144) + b"\x00" * (0x90 - 8)
+        sec = MSDH(make_msdh(16, payload), 0)
+
+        self.assertIsNone(sec.item_count)
+        self.assertEqual(sec.item_offsets(), [])
+        with self.assertRaises(TypeError):
+            sec.items
+
+
+class MHOHTests(unittest.TestCase):
+    def test_decodes_utf8_text_element(self):
+        raw = make_mhoh(2, "Hello")
+        el = MHOH(raw, 0)
+
+        self.assertEqual(el.type, 2)
+        self.assertEqual(el.name, "name")
+        self.assertEqual(el.encoding, 3)
+        self.assertEqual(el.value, "Hello")
+        self.assertEqual(el.data_offset, 0x18 + 16)
+        self.assertEqual(el.data_len, 5)
+        self.assertEqual(el.payload_len, len(raw) - 0x18)
+
+    def test_decodes_utf16_text_element(self):
+        el = MHOH(make_mhoh(4, "Björk", encoding=1), 0)
+
+        self.assertEqual(el.value, "Björk")
+
+    def test_unknown_type_keeps_payload_opaque(self):
+        raw = make_mhoh(56, None)
+        el = MHOH(raw, 0)
+
+        self.assertIsNone(el.name)
+        self.assertIsNone(el.value)
+        self.assertEqual(el.payload_offset, 0x18)
+        self.assertEqual(el.payload_len, len(raw) - 0x18)
+
+    def test_known_non_text_type_is_not_decoded(self):
+        el = MHOH(make_mhoh(54, None), 0)
+
+        self.assertEqual(el.name, "cloud_artwork_plist")
+        self.assertIsNone(el.value)
+
+    def test_offset_is_respected(self):
+        prefix = b"\x00" * 7
+        el = MHOH(prefix + make_mhoh(2, "Hi"), len(prefix))
+
+        self.assertEqual(el.offset, 7)
+        self.assertEqual(el.data_offset, 7 + 0x18 + 16)
+
+
+class MITHTests(unittest.TestCase):
+    def make_record(self) -> bytes:
+        return make_mith(
+            fields={
+                0x10: ("<I", 42),
+                0x2C: ("<H", 7),
+                0x6C: ("<I", 80),
+                0xA6: ("<B", 1),
+                0x80: ("<Q", 0x1122334455667788),
+            },
+            mhohs=(
+                make_mhoh(2, "Song")
+                + make_mhoh(4, "Artist")
+                + make_mhoh(56, None)
+            ),
+        )
+
+    def test_parses_scalars_and_text_children(self):
+        record = self.make_record()
+        item = MITH(record, 0)
+
+        self.assertEqual(item.offset, 0)
+        self.assertEqual(item.total_len, len(record))
+        self.assertEqual(item.fields["track_id"], 42)
+        self.assertEqual(item.fields["track_number"], 7)
+        self.assertEqual(item.fields["rating"], 80)
+        self.assertEqual(item.fields["content_rating"], 1)
+        self.assertEqual(item.fields["artwork_key"], 0x1122334455667788)
+        self.assertEqual(item.strings["name"], "Song")
+        self.assertEqual(item.values["artist"], "Artist")
+
+        self.assertEqual(len(item.inner_sections), 3)
+        self.assertEqual(len(item.unknown), 1)
+        mhoh_type, payload_offset, payload_len = item.unknown[0]
+        self.assertEqual(mhoh_type, 56)
+        self.assertGreater(payload_len, 0)
+        self.assertEqual(item.end - payload_offset, payload_len)
+
+    def test_field_range_points_at_the_bytes(self):
+        record = self.make_record()
+        item = MITH(record, 0)
+
+        self.assertEqual(item.field_range("track_id"), (0x10, 4))
+        self.assertEqual(item.field_range("artwork_key"), (0x80, 8))
+        rng = item.field_range("name")
+        self.assertIsNotNone(rng)
+        self.assertEqual(record[rng[0]:rng[0] + rng[1]], b"Song")
+        self.assertIsNone(item.field_range("nope"))
+
+    def test_offset_is_respected(self):
+        prefix = b"\x00" * 7
+        item = MITH(prefix + self.make_record(), len(prefix))
+
+        self.assertEqual(item.offset, 7)
+        self.assertEqual(item.field_range("track_id"), (7 + 0x10, 4))
+        rng = item.field_range("name")
+        self.assertEqual(item.values["name"], "Song")
+        self.assertEqual(len(item.unknown), 1)
+        self.assertEqual(
+            item.unknown[0][1] - item.offset,
+            0x2F4 + len(make_mhoh(2, "Song")) + len(make_mhoh(4, "Artist")) + 0x18,
+        )
+
+    def test_rejects_truncated_record(self):
+        with self.assertRaises(AssertionError):
+            MITH(make_mith()[:-1], 0)
+
+    def test_mac_epoch_helper(self):
+        self.assertEqual(
+            mac_epoch_to_dt(0), dt.datetime(1904, 1, 1)
+        )
+        self.assertEqual(
+            mac_epoch_to_dt(2082844800), dt.datetime(1970, 1, 1)
+        )
+
+
+
+class ITLHeaderTests(unittest.TestCase):
+    def test_parses_known_fields(self):
+        header = ITLHeader(make_header())
+
+        self.assertEqual(header.itunes_version, "12.13.10.3")
+        self.assertEqual(header.header_len, 0x90)
+        self.assertEqual(header.lib_len, 1234)
+        self.assertEqual(header.library_pid, 0x1122334455667788)
+        self.assertEqual(header.msdh_count, 14)
+        self.assertEqual(header.track_count, 3404)
+        self.assertEqual(header.playlist_count, 25)
+        self.assertEqual(header.album_count, 629)
+        self.assertEqual(header.artist_count, 314)
+        self.assertEqual(header.crypt_len, 102400)
+        self.assertEqual(header.timezone_offset_sec, 10800)
+        self.assertEqual(header.lib_update_timestamp, 0xE1234567)
+
+    def test_to_bytes_patches_lengths_and_preserves_unknown_bytes(self):
+        raw = bytearray(make_header())
+        raw[0x3C] = 0xAB  # one of the still-unknown header fields
+        header = ITLHeader(bytes(raw))
+
+        out = header.to_bytes(body_len=500, crypt_len=64)
+
+        self.assertEqual(len(out), 0x90)
+        self.assertEqual(struct.unpack_from(">I", out, 0x08)[0], 0x90 + 500)
+        self.assertEqual(struct.unpack_from(">I", out, 0x5C)[0], 64)
+        self.assertEqual(out[0x3C], 0xAB)
+        self.assertEqual(out[0x11:0x11 + 10], b"12.13.10.3")
+
+    def test_rejects_wrong_magic(self):
+        raw = bytearray(make_header())
+        raw[0:4] = b"nope"
+        with self.assertRaises(ValueError):
+            ITLHeader(bytes(raw))
+
+    def test_rejects_header_length_mismatch(self):
+        raw = make_header()[:-1]
+        with self.assertRaises(ValueError):
+            ITLHeader(raw)
+
+
+class SyntheticFullProcessTests(unittest.TestCase):
+    """Parse -> edit -> serialize -> reparse on a tiny in-memory library."""
+
+    def setUp(self):
+        self.lib = ITL(make_synthetic_itl())
+
+    def test_roundtrip_preserves_body_and_lengths(self):
+        out = self.lib.to_bytes()
+        reparsed = ITL(out)
+
+        self.assertEqual(reparsed.body, self.lib.body)
+        self.assertEqual(len(out), reparsed.header.lib_len)
+        self.assertEqual(
+            reparsed.header.crypt_len,
+            reparsed.msdh_sections[0].inner_section.crypt_len,
+        )
+
+    def test_dump_reproduces_the_decrypted_body(self):
+        # After __init__ the in-memory body is the dump; decrypt the
+        # compressed stream independently and require the dump to match it
+        # byte-for-byte (the byte-preservation guarantee).
+        reparsed = ITL(self.lib.to_bytes())
+
+        fresh = ITL.__new__(ITL)
+        fresh.header = reparsed.header
+        pristine = ITL.decrypt_body(fresh, reparsed.compressed_body)
+
+        self.assertEqual(reparsed.body, pristine)
+
+    def test_inplace_payload_edit_is_written(self):
+        track = self.lib.msdh_sections[1]
+        edited = b"mlth" + struct.pack("<II", 0x20, 1) + bytes(range(64, 128))
+        self.assertEqual(len(edited), len(track.payload))
+        track.replace_payload(edited)
+
+        reparsed = ITL(self.lib.to_bytes())
+
+        self.assertEqual(reparsed.msdh_sections[1].payload, edited)
+
+    def test_section_resize_refreshes_length_fields(self):
+        track = self.lib.msdh_sections[1]
+        grown = track.payload + bytes(range(200))
+        track.replace_payload(grown)
+        # replace_payload keeps the frame consistent: total_len and the
+        # length field in raw_header follow the new payload.
+        self.assertEqual(track.total_len, track.header_len + len(grown))
+        self.assertEqual(
+            struct.unpack_from("<I", track.raw_header, 0x08)[0], track.total_len
+        )
+        # The dump refreshes the derived mfdh fields before comparing
+        # sizes, so verify() stays green right after the edit.
+        self.lib.verify()
+
+        out = self.lib.to_bytes()
+        reparsed = ITL(out)
+        mfdh = reparsed.msdh_sections[0].inner_section
+
+        self.assertEqual(reparsed.msdh_sections[1].payload, grown)
+        self.assertEqual(mfdh.uncompressed_len, len(reparsed.body) + 0x90)
+        self.assertEqual(mfdh.crypt_len, reparsed.header.crypt_len)
+        self.assertEqual(len(out), reparsed.header.lib_len)
+
+    def test_parsed_field_edit_is_saved(self):
+        # Field-level edits on a parsed child (mfdh here) must land in the
+        # written file. unknown_40 is parsed but not cross-checked, so the
+        # edit is legal; everything else in the block must stay put.
+        mfdh = self.lib.msdh_sections[0].inner_section
+        assert isinstance(mfdh, MFDH)
+        original = mfdh.payload
+        mfdh.unknown_40 += 1
+
+        reparsed = ITL(self.lib.to_bytes())
+        saved = reparsed.msdh_sections[0].inner_section
+        assert isinstance(saved, MFDH)
+
+        self.assertEqual(saved.unknown_40, mfdh.unknown_40)
+        self.assertEqual(saved.payload, original.replace(
+            struct.pack("<I", mfdh.unknown_40 - 1),
+            struct.pack("<I", mfdh.unknown_40),
+            1,
+        ))
+
+    def test_save_is_idempotent(self):
+        # Two consecutive saves must produce identical bytes: the save
+        # path must not drift the object state between calls.
+        out1 = self.lib.to_bytes()
+        out2 = self.lib.to_bytes()
+
+        self.assertEqual(out1, out2)
+
+    def test_desynced_frame_is_refused_on_save(self):
+        # Hand-editing total_len away from the actual payload size must be
+        # caught before anything gets written.
+        track = self.lib.msdh_sections[1]
+        track.replace_payload(track.payload + b"extra")
+        track.total_len -= 4
+
+        with self.assertRaises(ValueError):
+            self.lib.to_bytes()
+
+    def test_replace_payload_refuses_parsed_child_sections(self):
+        # Swapping raw bytes under a parsed mfdh/mhgh child would be
+        # silently ignored by the dump; the API refuses it outright.
+        mfdh_sec = self.lib.msdh_sections[0]
+        with self.assertRaises(ValueError):
+            mfdh_sec.replace_payload(mfdh_sec.payload)
+
+    def test_stale_crypt_len_is_rederived_on_save(self):
+        # The writer derives the encrypted-prefix length from the
+        # compressed size; a stale stored value must be replaced (the
+        # fixpoint path) and fan out to both headers.
+        self.lib.crypt_len = 0
+
+        out = self.lib.to_bytes()
+        reparsed = ITL(out)
+        mfdh = reparsed.msdh_sections[0].inner_section
+        assert isinstance(mfdh, MFDH)
+
+        self.assertGreater(reparsed.header.crypt_len, 0)
+        self.assertEqual(reparsed.header.crypt_len, mfdh.crypt_len)
+        self.assertEqual(len(out), reparsed.header.lib_len)
+
+    def test_crypt_len_setter_fans_out_to_envelope_and_mfdh(self):
+        self.lib.crypt_len = 4096
+
+        self.assertEqual(self.lib.header.crypt_len, 4096)
+        self.assertEqual(self.lib.msdh_sections[0].inner_section.crypt_len, 4096)
+
+    def test_tracks_parses_mith_records(self):
+        mith = make_mith(fields={0x10: ("<I", 7)}, mhohs=make_mhoh(2, "One"))
+        lib = ITL(make_synthetic_itl(make_list_payload(mith)))
+
+        tracks = lib.tracks()
+
+        self.assertEqual(len(tracks), 1)
+        self.assertEqual(tracks[0].fields["track_id"], 7)
+        self.assertEqual(tracks[0].values["name"], "One")
+        self.assertEqual(lib.msdh_sections[1].item_count, 1)
+
+
+ITL_PATH = os.environ.get("ITL_TEST_PATH")
+
+
+@unittest.skipUnless(ITL_PATH, "ITL_TEST_PATH not set")
+class LiveLibraryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.path = Path(ITL_PATH)
+        cls.data = cls.path.read_bytes()
+        cls.lib = ITL(cls.data)
+
+    def test_header_is_consistent(self):
+        header = self.lib.header
+
+        self.assertTrue(header.itunes_version)
+        self.assertGreater(header.crypt_len, 0)
+        self.assertGreater(header.msdh_count, 0)
+        self.assertEqual(len(self.data), header.lib_len)
+
+    def test_sections_are_contiguous_and_cover_the_body(self):
+        sections = self.lib.msdh_sections
+
+        self.assertEqual(len(sections), self.lib.header.msdh_count)
+        offset = 0
+        for sec in sections:
+            self.assertEqual(sec.offset, offset)
+            self.assertGreaterEqual(sec.header_len, 16)
+            self.assertGreaterEqual(sec.total_len, sec.header_len)
+            self.assertEqual(sec.end, sec.offset + sec.total_len)
+            offset = sec.end
+        self.assertEqual(offset, len(self.lib.body))
+        joined = b"".join(s.raw_header + s.payload for s in sections)
+        self.assertEqual(joined, self.lib.body)
+
+    def test_non_raw_sections_have_matching_child_magic(self):
+        for sec in self.lib.msdh_sections:
+            if sec.subtype in (4, 19):
+                self.assertIsNone(sec.child)
+            else:
+                self.assertEqual(sec.child, sec.kind.encode("ascii"))
+
+    def test_mfdh_header_is_parsed_and_matches_envelope(self):
+        first = self.lib.msdh_sections[0]
+
+        self.assertEqual(first.kind, "mfdh")
+        self.assertEqual(first.inner_section.itunes_version, self.lib.header.itunes_version)
+        self.assertEqual(first.inner_section.library_pid, self.lib.header.library_pid)
+        self.assertEqual(first.inner_section.track_count, self.lib.header.track_count)
+
+    def test_mfdh_payload_roundtrips_and_reflects_edits(self):
+        first = self.lib.msdh_sections[0]
+
+        self.assertEqual(first.inner_section.payload, first.payload)
+        self.assertEqual(len(first.inner_section.payload), first.inner_section.LEN)
+
+        first.inner_section.uncompressed_len += 16
+        try:
+            mutated = first.inner_section.payload
+            self.assertEqual(
+                struct.unpack_from(
+                    "<I", mutated, first.inner_section.OFF_UNCOMPRESSED_LEN
+                )[0],
+                first.inner_section.uncompressed_len,
+            )
+        finally:
+            first.inner_section.uncompressed_len -= 16
+
+    def test_mhgh_header_is_parsed(self):
+        sec = next(s for s in self.lib.msdh_sections if s.kind == "mhgh")
+        mhgh = sec.inner_section
+
+        self.assertIsNotNone(mhgh)
+        self.assertEqual(mhgh.header_len, struct.unpack_from("<I", sec.payload, 4)[0])
+        self.assertEqual(mhgh.child_count, 5)
+        self.assertEqual(len(mhgh.entries), mhgh.child_count)
+        self.assertEqual(mhgh.media_folder, r"\\10.0.2.4\qemu\iTunes")
+        self.assertTrue(mhgh.library_name)
+
+    def test_mhgh_payload_roundtrips_and_reflects_edits(self):
+        sec = next(s for s in self.lib.msdh_sections if s.kind == "mhgh")
+        mhgh = sec.inner_section
+
+        self.assertEqual(mhgh.payload, sec.payload)
+
+        mhgh.unknown_0C += 1
+        try:
+            mutated = mhgh.payload
+            self.assertEqual(
+                struct.unpack_from(
+                    "<I", mutated, mhgh.OFF_UNKNOWN_0C
+                )[0],
+                mhgh.unknown_0C,
+            )
+            self.assertEqual(mutated, sec.payload.replace(
+                struct.pack("<I", mhgh.unknown_0C - 1),
+                struct.pack("<I", mhgh.unknown_0C),
+                1,
+            ))
+        finally:
+            mhgh.unknown_0C -= 1
+
+    def test_roundtrip_preserves_the_decrypted_body(self):
+        out = self.lib.to_bytes()
+        reparsed = ITL(out)
+
+        self.assertEqual(reparsed.body, self.lib.body)
+        self.assertEqual(len(out), reparsed.lib_len)
+        self.assertEqual(
+            [s.kind for s in reparsed.msdh_sections],
+            [s.kind for s in self.lib.msdh_sections],
+        )
+
+    def test_dump_reproduces_the_decrypted_body(self):
+        # After __init__ the in-memory body is the dump; decrypt the live
+        # stream independently and require the dump to match it
+        # byte-for-byte (the byte-preservation guarantee).
+        fresh = ITL.__new__(ITL)
+        fresh.header = self.lib.header
+        pristine = ITL.decrypt_body(fresh, self.data[self.lib.header_len:])
+
+        self.assertEqual(self.lib.body, pristine)
+
+    def test_tracks_parse_out_of_the_mlth_sections(self):
+        sections = [s for s in self.lib.msdh_sections if s.kind == "mlth"]
+
+        self.assertEqual(len(sections), 2)  # main list + purchased items
+        expected = sum(s.item_count for s in sections)
+        tracks = self.lib.tracks()
+        self.assertEqual(len(tracks), expected)
+        for sec in sections:
+            self.assertEqual(len(sec.items), sec.item_count)
+            self.assertEqual(sec.item_offsets()[0], sec.first_item.offset)
+
+    def test_track_field_ranges_stay_inside_the_records(self):
+        for track in self.lib.tracks()[:50]:
+            self.assertGreater(track.fields["track_id"], 0)
+            for spec in MITH_FIELDS:
+                offset, width = track.field_range(spec.name)
+                self.assertGreaterEqual(offset, track.offset)
+                self.assertLessEqual(offset + width, track.end)
+            self.assertIn("name", track.values)
+            for element in track.inner_sections:
+                self.assertGreaterEqual(element.offset, track.offset)
+                self.assertLessEqual(element.end, track.end)
+
+    def test_mhoh_text_value_matches_the_record_bytes(self):
+        track = next(t for t in self.lib.tracks() if "name" in t.values)
+        element = next(m for m in track.inner_sections if m.name == "name")
+        codec = {1: "utf-16-le", 3: "utf-8"}[element.encoding]
+
+        raw = self.lib.body[element.data_offset:element.data_offset + element.data_len]
+        self.assertEqual(raw.decode(codec), track.values["name"])
+
+
+if __name__ == "__main__":
+    unittest.main()
