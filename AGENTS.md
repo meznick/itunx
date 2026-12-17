@@ -7,17 +7,10 @@ Home of the python part of the iTunes-library project: the `.itl` parser
 (`tools/`) and the tests (`tests/`). The knowledge store is `docs/` (all
 Russian, terminology block in `docs/TERMS.md` — add every new term there).
 
-The same files still exist in `~/Documents/Projects/itl-player` — that repo
-keeps the rust side (itl-core/itl-sync), the format research journal
-(NOTES.md) and its own working copies. New python work happens here;
-itl-player's copies are not the place to edit.
-
 ## The doc store
 
-- `docs/FUNDAMENTALS.md` — the itl/itunes format bible (condensed; the full
-  research journal stays in `itl-player/NOTES.md` — do not re-derive facts
-  that are already VERIFIED there)
-- `docs/PARSER.md` — parser structure, verify() contract, open TODOs
+- `docs/FUNDAMENTALS.md` — the itl/itunes format bible 
+- `docs/PARSER.md` — parser structure, verify() contract
 - `docs/WEBAPP.md` — ITL Explorer webapp
 - `docs/TOOLS.md` — CLI tools (`itl_inspect.py`, `artwork_fix.py`,
   `ipod_inspect.py`)
@@ -56,10 +49,8 @@ python3 tools/artwork_fix.py apply "/nvme2tb/iTunes/iTunes Library.itl" --report
 `--limit` defaults to 10; `--xml` enables the .itl-vs-XML cross-check. The
 tools never modify the input `.itl`.
 
-## Hard rules (from itl-player)
+## Hard rules 
 
-- The live library `/nvme2tb/iTunes/iTunes Library.itl` is iTunes-owned:
-  never write to it; experiment only on copies.
 - `.itl` is the only source of truth; `iTunes Library.xml` is an export
   iTunes never reads back.
 - Track identity is the PID (`mith` @0x80); the numeric Track ID is not
