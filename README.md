@@ -29,6 +29,8 @@ make test                      # tests/test_library.itl (gitignored)
 
 - [docs/FUNDAMENTALS.md](docs/FUNDAMENTALS.md) — формат `iTunes Library.itl`, iTunes, XML, обложки, маппинг путей — сжатая выжимка проверенных фактов
 - [docs/PARSER.md](docs/PARSER.md) — python-парсер: слои, контракт verify, карты полей, открытые TODO
+- [docs/DIAGRAM_PHYSICAL.md](docs/DIAGRAM_PHYSICAL.md) — mermaid-диаграмма физической структуры `.itl`: файл → конверт → тело → `msdh`-фреймы
+- [docs/DIAGRAM_LOGICAL.md](docs/DIAGRAM_LOGICAL.md) — mermaid-диаграмма логической структуры `.itl`: `msdh` → вложенные секции и записи
 - [docs/WEBAPP.md](docs/WEBAPP.md) — веб интерфейс для просмотра содержимого itl
 - [docs/TOOLS.md](docs/TOOLS.md) — CLI-инструменты - прослойка между вем интерфейсом и библиотекой
 - [docs/IPOD.md](docs/IPOD.md) — iPod Video 5.5g: iTunesDB, ArtworkDB, ithmb, маппинг `.itl` ↔ устройство

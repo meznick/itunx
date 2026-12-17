@@ -4,6 +4,10 @@
 Скопирован из `itl-player` 2026-12-15; там остались рабочие копии.
 Источник: код `app/` и `tests/` (2026-12-15), TODO-скан парсера.
 
+Диаграммы структуры `.itl` (mermaid): [DIAGRAM_PHYSICAL.md](DIAGRAM_PHYSICAL.md)
+— файл → конверт → тело → `msdh`-фреймы; [DIAGRAM_LOGICAL.md](DIAGRAM_LOGICAL.md)
+— `msdh` → вложенные секции и записи.
+
 ## 1. Слои
 
 1. **`ITLHeader`** (`app/parser.py`) — 144-байтовый big-endian конверт.
@@ -84,29 +88,34 @@
 
 ## 7. Открытые TODO парсера (скан 2026-12-15)
 
-1. Доки: диаграмма структуры .itl (parser.py:20) — не начато.
-2. Доки: раздельные доки Rufin-плеера / rust-библиотеки / python-приложения
+1. Доки: раздельные доки Rufin-плеера / rust-библиотеки / python-приложения
    (parser.py:21) — python-часть закрыта этим репозиторием, rust/rufin-часть
    остаётся за itl-player.
-3. Доки: structure.md для каждого прохода проекта с инструкциями агента
+2. Доки: structure.md для каждого прохода проекта с инструкциями агента
    (parser.py:22) — не начато.
-4. **Fan-out сеттеры** (parser.py:263): у `crypt_len` сеттер есть, у
+3. **Fan-out сеттеры** (parser.py:263): у `crypt_len` сеттер есть, у
    остальных дублированных полей (itunes_version, msdh_count, library_pid,
    track_count, playlist_count, album_count, artist_count,
    timezone_offset_sec, lib_update_timestamp, unknown_58) — нет; правка на
    одной шапке рассинхронизирует пару. Счётчики/timestamp'ы при этом
    остаются verbatim (iTunes пересчитывает сам).
-5. mfdh-вложенные per-track plist'ы (`bktm`/`hbpl`/`plct`/`tstm`/`version`) —
+4. mfdh-вложенные per-track plist'ы (`bktm`/`hbpl`/`plct`/`tstm`/`version`) —
    открыто, должен ли писатель держать их в синке (parser.py:311).
-6. Неразобранные секции: mlah/miah, mlih/miih, mlph/miph, mlqh, stsh,
+   Наблюдение 2026-12-17: на живой библиотеке этот plist лежит в `mhgh`
+   mhoh 514, а не в `mfdh` (см. [DIAGRAM_LOGICAL.md](DIAGRAM_LOGICAL.md)).
+5. Неразобранные секции: mlah/miah, mlih/miih, mlph/miph, mlqh, stsh,
    mlsh, mlrh; в webapp они честно помечены («Unexplored» / «miph layout
    not parsed yet»).
-7. Гипотезы без кросс-чека: mhoh 6 (sort_name?), 60 (owner_name?); имя
+6. Гипотезы без кросс-чека: mhoh 6 (sort_name?), 60 (owner_name?); имя
    библиотеки mhgh-508; mfdh 0x40/0x50 за первым словом.
-8. mhoh-типы 18/22/28/29/33/34/43/56 (только DEV-корпус, удалён) — данных
+7. mhoh-типы 18/22/28/29/33/34/43/56 (только DEV-корпус, удалён) — данных
    для разбора нет.
-9. msdh-факт «байты 16..96 нули во всех секциях» — наблюдение, не инвариант
+8. msdh-факт «байты 16..96 нули во всех секциях» — наблюдение, не инвариант
    в verify().
-10. `MITH.unknown` накапливает непрозрачные payload-диапазоны — в UI не
-    показаны; в `main.py` диапазоны mfdh/msdh/конверта раскладываются на
-    unknown-поля, у mith такого нет.
+9. `MITH.unknown` накапливает непрозрачные payload-диапазоны — в UI не
+   показаны; в `main.py` диапазоны mfdh/msdh/конверта раскладываются на
+   unknown-поля, у mith такого нет.
+
+Закрыто 2026-12-17: диаграмма структуры `.itl` (parser.py:20) —
+см. [DIAGRAM_PHYSICAL.md](DIAGRAM_PHYSICAL.md) и
+[DIAGRAM_LOGICAL.md](DIAGRAM_LOGICAL.md).

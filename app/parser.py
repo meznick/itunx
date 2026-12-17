@@ -15,9 +15,9 @@ All offsets exposed by the record classes are absolute offsets into the
 decrypted body; ``offset`` on a record and the field ranges returned by
 ``MITH.field_range`` use the same address space as ``MSDH.offset``.
 
-Format notes and verified offsets: NOTES.md §3.
+Format notes and verified offsets: NOTES.md §3. Structure diagrams:
+docs/DIAGRAM_PHYSICAL.md and docs/DIAGRAM_LOGICAL.md.
 
-# todo: add diagram of itl structure to docs
 # todo: separate rufin player, rust itl lib, python app documentation
 # todo: add structure.md files for every pass of project with instructions for agent
 """

@@ -26,6 +26,10 @@
   `.itl` (секции, `mith`, `mhoh`; в UI подписаны `(body)`) против байтов
   файла на диске (`(file)`): тело сжато zlib и частично зашифровано AES,
   отображение не 1:1.
+- **Физическая / логическая структура `.itl`** — две mermaid-диаграммы:
+  файл → конверт → тело → `msdh`-фреймы
+  ([DIAGRAM_PHYSICAL.md](DIAGRAM_PHYSICAL.md)) и фрейм → вложенные секции
+  и записи ([DIAGRAM_LOGICAL.md](DIAGRAM_LOGICAL.md)).
 - **Блоки `.itl`** — `msdh` → `mfdh`/`mhgh`/`mlth` → `mith` → `mhoh`;
   `mlah`/`miah` — альбомы, `mlih`/`miih` — артисты, `mlph`/`miph` —
   плейлисты, `mtph` — член плейлиста.

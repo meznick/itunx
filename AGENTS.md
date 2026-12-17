@@ -11,6 +11,8 @@ Russian, terminology block in `docs/TERMS.md` — add every new term there).
 
 - `docs/FUNDAMENTALS.md` — the itl/itunes format bible 
 - `docs/PARSER.md` — parser structure, verify() contract
+- `docs/DIAGRAM_PHYSICAL.md` + `docs/DIAGRAM_LOGICAL.md` — mermaid diagrams
+  of the physical / logical `.itl` structure
 - `docs/WEBAPP.md` — ITL Explorer webapp
 - `docs/TOOLS.md` — CLI tools (`itl_inspect.py`, `artwork_fix.py`,
   `ipod_inspect.py`)
