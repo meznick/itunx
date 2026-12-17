@@ -19,14 +19,12 @@ read-only веб-интерфейс ITL Explorer, инструменты и ис
 python3 tools/itl_inspect.py "/nvme2tb/iTunes/iTunes Library.itl" \
                              --xml "/nvme2tb/iTunes/iTunes Library.xml" --limit 5
 
-# web UI (read-only): зависимости (fastapi/uvicorn) в .venv
-python3 -m venv .venv && .venv/bin/pip install fastapi uvicorn
+# окружение .venv: зависимости из pyproject.toml + uv.lock
+uv sync                        # + --extra artwork для tools/artwork_fix.py
 make web                       # http://127.0.0.1:8000
 
 make test                      # tests/test_library.itl (gitignored)
 ```
-
-Требуется Python 3 + `cryptography`. 
 ## Документация
 
 - [docs/FUNDAMENTALS.md](docs/FUNDAMENTALS.md) — формат `iTunes Library.itl`, iTunes, XML, обложки, маппинг путей — сжатая выжимка проверенных фактов

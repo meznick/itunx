@@ -26,7 +26,13 @@ where.
 ## Commands
 
 ```bash
-# requires Python 3 + `cryptography` (no venv, no lockfile)
+# deps: pyproject.toml + uv.lock, managed by uv -> .venv (cryptography,
+# fastapi, uvicorn; dev group httpx for TestClient; extra `artwork` =
+# mutagen, pillow for tools/artwork_fix.py). System python3 only needs
+# `cryptography` for the parser/CLI/tests.test_parser.
+uv sync                                   # or: uv sync --extra artwork
+
+# parser + CLI (system python3 OK if cryptography is installed; .venv otherwise)
 python3 tools/itl_inspect.py "<copy of the library>/iTunes Library.itl" \
                              --xml "<copy of the library>/iTunes Library.xml" --limit 5
 
@@ -35,10 +41,14 @@ make web                                   # live library, .venv python, http://
 make web ITL="/path/to/iTunes Library.itl" PORT=8001
 .venv/bin/python main.py --itl "/nvme2tb/iTunes/iTunes Library.itl" [--host 127.0.0.1] [--port 8000]
 
-# tests (stdlib unittest; live checks read ITL_TEST_PATH)
-make test                                  # defaults to tests/test_library.itl (gitignored)
+# tests (stdlib unittest; live checks + all of test_webapp gate on ITL_TEST_PATH)
+# make test = 62 tests (47 parser incl. 12 live + 15 webapp), all pass with
+# tests/test_library.itl present. Webapp tests SKIP silently (OK, skipped=N)
+# if ITL_TEST_PATH is unset or fastapi isn't importable — check the skip count.
+make test                                  # uses .venv/bin/python; ITL defaults to tests/test_library.itl (gitignored)
 make test ITL="/path/to/iTunes Library.itl"
 ITL_TEST_PATH=tests/test_library.itl .venv/bin/python -m unittest tests.test_webapp -v
+ITL_TEST_PATH= .venv/bin/python -m unittest tests.test_parser  # synthetic only, live checks skipped
 
 # artwork gap repair (manual in docs/ARTWORK.md — never writes the .itl)
 python3 tools/artwork_fix.py enumerate "/nvme2tb/iTunes/iTunes Library.itl" --work-dir /tmp/artwork

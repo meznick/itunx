@@ -58,8 +58,8 @@ unknown-payload с корректным диапазоном.
 ## Запуск (из корня репозитория)
 
 ```bash
-# зависимости уже стоят в .venv проекта; при необходимости:
-.venv/bin/pip install fastapi uvicorn
+# окружение .venv проекта (pyproject.toml + uv.lock); при необходимости:
+uv sync
 
 make web              # живая библиотека, .venv python, http://127.0.0.1:8000
 make web PORT=8001    # другой порт

@@ -8,7 +8,9 @@
 # http://127.0.0.1:$(PORT), reading the live library by default; override
 # with `make web ITL=/path/to/file.itl PORT=8000`.
 
-PYTHON ?= python3
+# По умолчанию — интерпретатор проекта (.venv после `uv sync`): в нём есть
+# и cryptography для парсера, и fastapi для тестов webapp.
+PYTHON ?= .venv/bin/python
 ITL ?= tests/test_library.itl
 
 WEB_PYTHON ?= .venv/bin/python
@@ -17,6 +19,11 @@ PORT ?= 8000
 
 .PHONY: test web
 test:
+	@if [ ! -x "$(PYTHON)" ]; then \
+		echo "missing $(PYTHON)"; \
+		echo "create it: uv sync"; \
+		exit 1; \
+	fi
 	@if [ ! -f "$(ITL)" ]; then \
 		echo "missing test library: $(ITL)"; \
 		echo "copy a dev .itl there, or run: make test ITL=/path/to/library.itl"; \
@@ -27,7 +34,7 @@ test:
 web:
 	@if [ ! -x "$(WEB_PYTHON)" ]; then \
 		echo "missing $(WEB_PYTHON)"; \
-		echo "create it: python3 -m venv .venv && .venv/bin/pip install fastapi uvicorn"; \
+		echo "create it: uv sync (pyproject.toml + uv.lock)"; \
 		exit 1; \
 	fi
 	$(WEB_PYTHON) main.py --itl "$(WEB_ITL)" --port $(PORT)

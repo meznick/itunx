@@ -1,0 +1,27 @@
+[project]
+name = "itunx"
+version = "0.1.0"
+description = "Python side of the iTunes-library project: .itl parser, ITL Explorer web UI, CLI tools"
+requires-python = ">=3.11"
+dependencies = [
+    "cryptography>=42",
+    "fastapi",
+    "uvicorn",
+]
+
+[project.optional-dependencies]
+# tools/artwork_fix.py only (lazy imports): embedded-art scan + cover re-encoding
+artwork = [
+    "mutagen",
+    "pillow",
+]
+
+[dependency-groups]
+# fastapi.testclient.TestClient needs httpx (tests/test_webapp.py)
+dev = [
+    "httpx",
+]
+
+[tool.uv]
+# not a package: main.py and tools/*.py run as scripts from the repo root
+package = false
