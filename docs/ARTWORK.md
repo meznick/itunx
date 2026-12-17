@@ -1,7 +1,6 @@
 # Починка обложек библиотеки (`tools/artwork_fix.py`) — b018, срез S1
 
-Источник: `itl-player/docs/ARTWORK.md` (копия, 2026-12-15). Код живёт в
-`tools/artwork_fix.py` этого репозитория.
+Код живёт в `tools/artwork_fix.py` этого репозитория.
 
 **Зачем.** Rufin рисует только embedded-обложки (`covr`/`APIC`/`PICTURE`
 из самих файлов); треки, у которых арт есть лишь в кэше/магазине iTunes,
@@ -62,5 +61,4 @@ python3 tools/artwork_fix.py apply "<iTunes Library.itl>" \
   растягиваются.
 - iTunes библиотека при этом не блокируется: `.itl` не трогаем, busy-
   проверка по sentinel не нужна.
-- Ссылки: FUNDAMENTALS.md §9 (кэш `.itc2`); в itl-player —
-  NOTES §3.5.6, §19 задача №1; форк — `deltas/b018_plan.md`.
+- Ссылки: FUNDAMENTALS.md §9 (кэш `.itc2`).

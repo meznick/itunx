@@ -1,7 +1,6 @@
 # CLI-инструменты (`tools/`)
 
-Код живёт в этом репозитории (`tools/`). Источник: код инструментов и
-`itl-player/NOTES.md` §20 (ipod_inspect).
+Код живёт в этом репозитории (`tools/`).
 
 ## `tools/itl_inspect.py` — инспектор `.itl`
 
