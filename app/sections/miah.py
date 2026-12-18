@@ -57,7 +57,6 @@ class MIAH(BaseSection):
         )[0]
         self.rating = raw_data[offset + self.OFF_RATING]
         self.rating_flag = raw_data[offset + self.OFF_RATING_FLAG]
-        # todo: verify that each header (section) class has raw bytes as property
         # todo: in webapp use this property to display in hex-viewer
         self.raw = bytes(raw_data[offset:self.end])
         self.raw_header = self.raw[:self.header_len]

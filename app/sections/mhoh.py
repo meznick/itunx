@@ -21,6 +21,7 @@ class MHOH(BaseSection):
     OFF_TYPE = 0x0C
 
     def __init__(self, raw_data: bytes, offset: int):
+        super().__init__()
         assert raw_data[offset:offset + 4] == self.MAGIC
         self.offset = offset
         self.header_len = struct.unpack_from("<I", raw_data, offset + self.OFF_HEADER_LEN)[0]
@@ -31,6 +32,7 @@ class MHOH(BaseSection):
             f"total_len={self.total_len}"
         )
         assert self.end <= len(raw_data), f"mhoh at 0x{offset:X} runs past the body"
+        self._raw = bytes(raw_data[offset:self.end])
 
         self.type = struct.unpack_from("<I", raw_data, offset + self.OFF_TYPE)[0]
         self.name = MHOH_TYPES.get(self.type)

@@ -19,6 +19,7 @@ class MITH(BaseSection):
     MAGIC = b"mith"
 
     def __init__(self, raw_data: bytes, offset: int):
+        super().__init__()
         assert raw_data[offset:offset + 4] == self.MAGIC
         self.offset = offset
         self.header_len = struct.unpack_from("<I", raw_data, offset + 4)[0]
@@ -29,6 +30,7 @@ class MITH(BaseSection):
             f"total_len={self.total_len}"
         )
         assert self.end <= len(raw_data), f"mith at 0x{offset:X} runs past the body"
+        self._raw = bytes(raw_data[offset:self.end])
 
         for spec in MITH_FIELDS:
             if spec.offset + spec.width > self.header_len:

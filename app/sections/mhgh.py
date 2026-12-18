@@ -41,6 +41,7 @@ class MHGH(BaseSection):
     }
 
     def __init__(self, raw_data: bytes):
+        super().__init__()
         if len(raw_data) < 16:
             raise ValueError(f"mhgh block too short: {len(raw_data)} bytes")
         self.raw = bytes(raw_data)
