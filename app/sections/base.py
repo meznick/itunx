@@ -19,6 +19,37 @@ class BaseSection(abc.ABC):
       extra context (the envelope, the body length) per subclass.
     """
 
+    def __init__(self):
+        self._raw = None
+        self._inner_sections = []
+
+    @property
+    def raw(self) -> bytes:
+        """Сохранённые байты блока (как прочитаны из файла)."""
+        return self._raw
+
+    @raw.setter
+    def raw(self, value: bytes) -> None:
+        self._raw = value
+
+    @property
+    def inner_sections(self) -> list["BaseSection"]:
+        return self._inner_sections
+
+    @inner_sections.setter
+    def inner_sections(self, value: list["BaseSection"]) -> None:
+        self._inner_sections = value
+
+    @property
+    def dump(self) -> bytes:
+        """Сериализовать блок: сохранённые байты + дампы дочерних секций.
+
+        Классы с редактируемыми полями переопределяют свойство и патчат
+        поля перед выдачей."""
+        return self._raw + b"".join(
+            sec.dump for sec in self.inner_sections
+        )
+
     @abc.abstractmethod
     def verify(self, *args, **kwargs) -> None:
         """Check the object's invariants; raise ``ValueError`` on the

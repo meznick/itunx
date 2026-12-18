@@ -21,6 +21,7 @@ class MLAH(BaseSection):
     OFF_UNKNOWN_0C = 0x0C
 
     def __init__(self, raw_data: bytes):
+        super().__init__()
         if len(raw_data) < 16:
             raise ValueError(f"mlah block too short: {len(raw_data)} bytes")
         self.raw = bytes(raw_data)
@@ -60,9 +61,9 @@ class MLAH(BaseSection):
         каскад в ``MIAH.verify``. Raises ``ValueError`` на первом
         расхождении.
         """
-        if len(self.payload) != len(self.raw):
+        if len(self.dump) != len(self.raw):
             raise ValueError(
-                f"mlah payload serialized to {len(self.payload)} != "
+                f"mlah payload serialized to {len(self.dump)} != "
                 f"{len(self.raw)}"
             )
         if self.item_count != len(self.records):
@@ -79,7 +80,7 @@ class MLAH(BaseSection):
             rec.verify()
 
     @property
-    def payload(self) -> bytes:
+    def dump(self) -> bytes:
         """Сериализовать блок, патча известные поля шапки.
 
         Неизученные байты шапки копируются из ``self.raw``, поля шапки
@@ -93,7 +94,7 @@ class MLAH(BaseSection):
         struct.pack_into("<I", head, self.OFF_HEADER_LEN, self.header_len)
         struct.pack_into("<I", head, self.OFF_ITEM_COUNT, self.item_count)
         struct.pack_into("<I", head, self.OFF_UNKNOWN_0C, self.unknown_0C)
-        return bytes(head) + b"".join(rec.payload for rec in self.records)
+        return bytes(head) + b"".join(rec.dump for rec in self.records)
 
     def __repr__(self):
         return (

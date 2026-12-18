@@ -41,7 +41,7 @@ def cmd_info(itl):
     for k, v in info.items():
         print(f"  {k:18} {v}")
     print("\n== sections ==")
-    for sec in itl.msdh_sections:
+    for sec in itl.inner_sections:
         print(
             f"  @0x{sec.offset:<9x} len={sec.total_len:<9} "
             f"child={sec.child!r:<8} hlen={sec.child_header_len!s:<5} "

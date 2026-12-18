@@ -49,51 +49,52 @@ class MFDH(BaseSection):
     OFF_LIB_UPDATE_TIMESTAMP = 0x70
 
     def __init__(self, raw_data: bytes):
+        super().__init__()
         if len(raw_data) < self.LEN:
             raise ValueError(f"mfdh block too short: {len(raw_data)} bytes")
-        self.raw = bytes(raw_data[:self.LEN])
+        self._raw = bytes(raw_data[:self.LEN])
 
-        if self.raw[self.OFF_MAGIC:self.OFF_MAGIC + 4] != self.MAGIC:
-            raise ValueError(f"not an mfdh block: {self.raw[:4]!r}")
+        if self._raw[self.OFF_MAGIC:self.OFF_MAGIC + 4] != self.MAGIC:
+            raise ValueError(f"not an mfdh block: {self._raw[:4]!r}")
 
-        self.header_len = struct.unpack_from("<I", self.raw, self.OFF_HEADER_LEN)[0]
+        self.header_len = struct.unpack_from("<I", self._raw, self.OFF_HEADER_LEN)[0]
         if self.header_len != self.LEN:
             raise ValueError(
                 f"mfdh header length {self.header_len} != {self.LEN}"
             )
 
         self.uncompressed_len = struct.unpack_from(
-            "<I", self.raw, self.OFF_UNCOMPRESSED_LEN
+            "<I", self._raw, self.OFF_UNCOMPRESSED_LEN
         )[0]
-        self.unknown_0C = struct.unpack_from("<I", self.raw, self.OFF_UNKNOWN_0C)[0]
+        self.unknown_0C = struct.unpack_from("<I", self._raw, self.OFF_UNKNOWN_0C)[0]
 
-        self.itunes_version_len = self.raw[self.OFF_ITUNES_VERSION_LEN]
+        self.itunes_version_len = self._raw[self.OFF_ITUNES_VERSION_LEN]
         version_end = self.OFF_ITUNES_VERSION + self.itunes_version_len
         self.itunes_version = (
-            self.raw[self.OFF_ITUNES_VERSION:version_end]
+            self._raw[self.OFF_ITUNES_VERSION:version_end]
             .decode("ascii", "replace")
             .rstrip("\x00")
         )
 
-        self.msdh_count = struct.unpack_from("<I", self.raw, self.OFF_MSDH_COUNT)[0]
-        self.library_pid = struct.unpack_from("<Q", self.raw, self.OFF_LIBRARY_PID)[0]
-        self.unknown_3C = struct.unpack_from("<I", self.raw, self.OFF_UNKNOWN_3C)[0]
-        self.unknown_40 = struct.unpack_from("<I", self.raw, self.OFF_UNKNOWN_40)[0]
-        self.track_count = struct.unpack_from("<I", self.raw, self.OFF_TRACK_COUNT)[0]
+        self.msdh_count = struct.unpack_from("<I", self._raw, self.OFF_MSDH_COUNT)[0]
+        self.library_pid = struct.unpack_from("<Q", self._raw, self.OFF_LIBRARY_PID)[0]
+        self.unknown_3C = struct.unpack_from("<I", self._raw, self.OFF_UNKNOWN_3C)[0]
+        self.unknown_40 = struct.unpack_from("<I", self._raw, self.OFF_UNKNOWN_40)[0]
+        self.track_count = struct.unpack_from("<I", self._raw, self.OFF_TRACK_COUNT)[0]
         self.playlist_count = struct.unpack_from(
-            "<I", self.raw, self.OFF_PLAYLIST_COUNT
+            "<I", self._raw, self.OFF_PLAYLIST_COUNT
         )[0]
-        self.album_count = struct.unpack_from("<I", self.raw, self.OFF_ALBUM_COUNT)[0]
-        self.unknown_50 = struct.unpack_from("<I", self.raw, self.OFF_UNKNOWN_50)[0]
-        self.artist_count = struct.unpack_from("<I", self.raw, self.OFF_ARTIST_COUNT)[0]
-        self.unknown_58 = struct.unpack_from("<I", self.raw, self.OFF_UNKNOWN_58)[0]
-        self.crypt_len = struct.unpack_from("<I", self.raw, self.OFF_CRYPT_LEN)[0]
+        self.album_count = struct.unpack_from("<I", self._raw, self.OFF_ALBUM_COUNT)[0]
+        self.unknown_50 = struct.unpack_from("<I", self._raw, self.OFF_UNKNOWN_50)[0]
+        self.artist_count = struct.unpack_from("<I", self._raw, self.OFF_ARTIST_COUNT)[0]
+        self.unknown_58 = struct.unpack_from("<I", self._raw, self.OFF_UNKNOWN_58)[0]
+        self.crypt_len = struct.unpack_from("<I", self._raw, self.OFF_CRYPT_LEN)[0]
         self.timezone_offset_sec = struct.unpack_from(
-            "<i", self.raw, self.OFF_TIMEZONE
+            "<i", self._raw, self.OFF_TIMEZONE
         )[0]
-        self.unknown_68 = struct.unpack_from("<Q", self.raw, self.OFF_UNKNOWN_68)[0]
+        self.unknown_68 = struct.unpack_from("<Q", self._raw, self.OFF_UNKNOWN_68)[0]
         self.lib_update_timestamp = struct.unpack_from(
-            "<I", self.raw, self.OFF_LIB_UPDATE_TIMESTAMP
+            "<I", self._raw, self.OFF_LIB_UPDATE_TIMESTAMP
         )[0]
 
     def verify(self, envelope: "ITLHeader", body_len: int) -> None:
@@ -104,9 +105,9 @@ class MFDH(BaseSection):
         envelope, and the serialized payload must stay at the fixed
         ``LEN``. Raises ``ValueError`` on the first mismatch.
         """
-        if len(self.payload) != self.LEN:
+        if len(self.dump) != self.LEN:
             raise ValueError(
-                f"mfdh payload serialized to {len(self.payload)} != {self.LEN}"
+                f"mfdh payload serialized to {len(self.dump)} != {self.LEN}"
             )
 
         if self.uncompressed_len != body_len + HEADER_SIZE:
@@ -170,14 +171,14 @@ class MFDH(BaseSection):
         # parsed but not verified.
 
     @property
-    def payload(self) -> bytes:
+    def dump(self) -> bytes:
         """Serialize the block, patching known fields.
 
-        Unknown bytes are copied from ``self.raw``; every field parsed in
+        Unknown bytes are copied from ``self._raw``; every field parsed in
         ``__init__`` is re-packed little-endian from its current attribute
         value, so edits (e.g. ``uncompressed_len``) are reflected on write.
         """
-        out = bytearray(self.raw)
+        out = bytearray(self._raw)
         out[self.OFF_MAGIC:self.OFF_MAGIC + 4] = self.MAGIC
 
         struct.pack_into("<I", out, self.OFF_HEADER_LEN, self.header_len)

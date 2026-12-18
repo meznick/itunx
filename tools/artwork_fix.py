@@ -66,7 +66,7 @@ def guest_media_folder(itl):
     vs the XML `Music Folder` key). The mhgh element carries its own
     header before the mhoh-style fields."""
     body = itl.body
-    for sec in itl.msdh_sections:
+    for sec in itl.inner_sections:
         if sec.kind != "mhgh" or sec.child is None:
             continue
         off = sec.offset + sec.header_len + sec.child_header_len

@@ -447,11 +447,11 @@ class Explorer:
 
     def _first_item(self, index: int) -> int | None:
         """Offset of the first mith/miph record of a list section."""
-        offsets = self.itl.msdh_sections[index].item_offsets()
+        offsets = self.itl.inner_sections[index].item_offsets()
         return offsets[0] if offsets else None
 
     def _field_range(self, index: int, name: str) -> tuple[int, int] | None:
-        first = self.itl.msdh_sections[index].first_item
+        first = self.itl.inner_sections[index].first_item
         if first is None:
             return None
         return first.field_range(name)
@@ -546,7 +546,7 @@ class Explorer:
         if cached is not None:
             return cached
 
-        sec = self.itl.msdh_sections[index]
+        sec = self.itl.inner_sections[index]
         if sec.kind != "mlth":
             raise KeyError(f"section s{index} is not a track list")
 
@@ -642,7 +642,7 @@ class Explorer:
 
     def _build_sections(self) -> list[dict]:
         out = []
-        for index, sec in enumerate(self.itl.msdh_sections):
+        for index, sec in enumerate(self.itl.inner_sections):
             category = CATEGORIES.get(sec.kind, "other")
             item_count = None
             if sec.kind in COUNT_KINDS and sec.child is not None:
@@ -670,8 +670,8 @@ class Explorer:
                     if rng is not None:
                         field["first_offset"], field["first_length"] = rng
                     fields.append(field)
-            elif sec.kind == "mfdh" and sec.inner_section is not None:
-                mfdh = sec.inner_section
+            elif sec.kind == "mfdh" and len(sec.inner_sections) > 0:
+                mfdh = sec.inner_sections[0]
                 for entry in build_mfdh_fields(mfdh):
                     field = dict(entry)
                     field["first_offset"] = sec.offset + sec.header_len + entry["offset"]
@@ -788,9 +788,9 @@ class Explorer:
         if not match:
             raise KeyError(node)
         index = int(match.group(1))
-        if index >= len(self.itl.msdh_sections):
+        if index >= len(self.itl.inner_sections):
             raise KeyError(node)
-        sec = self.itl.msdh_sections[index]
+        sec = self.itl.inner_sections[index]
 
         if match.group(2) == "records":
             item = self._first_item(index)
@@ -851,7 +851,7 @@ def create_app(itl_path: str | Path = DEFAULT_ITL) -> FastAPI:
     def api_tracks(request: Request, section: str = Query("s0")) -> dict:
         explorer = request.app.state.explorer
         match = re.fullmatch(r"s(\d+)", section)
-        if not match or int(match.group(1)) >= len(explorer.itl.msdh_sections):
+        if not match or int(match.group(1)) >= len(explorer.itl.inner_sections):
             raise HTTPException(status_code=404, detail=f"unknown section: {section}")
         try:
             tracks = explorer.tracks(int(match.group(1)))

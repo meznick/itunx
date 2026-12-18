@@ -28,6 +28,7 @@ class MIAH(BaseSection):
     OFF_RATING_FLAG = 0x29
 
     def __init__(self, raw_data: bytes, offset: int):
+        super().__init__()
         assert raw_data[offset:offset + 4] == self.MAGIC
         self.offset = offset
         self.header_len = struct.unpack_from("<I", raw_data, offset + self.OFF_HEADER_LEN)[0]
@@ -76,6 +77,24 @@ class MIAH(BaseSection):
         # покрывает запись ровно до конца.
         self.section_end = off
 
+    @property
+    def strings(self) -> dict[str, str]:
+        """Декодированные текстовые поля (имя поля -> значение)."""
+        return {
+            el.name: el.value
+            for el in self.inner_sections
+            if el.name is not None and el.value is not None
+        }
+
+    @property
+    def unknown(self) -> list[tuple[int, int, int]]:
+        """Непрозрачные дочерние payload'ы: (type, payload_offset, payload_len)."""
+        return [
+            (el.type, el.payload_offset, el.payload_len)
+            for el in self.inner_sections
+            if el.payload_len > 0 and (el.value is None or el.name is None)
+        ]
+
     def verify(self) -> None:
         """Проверить самосогласованность записи.
 
@@ -115,7 +134,7 @@ class MIAH(BaseSection):
             el.verify()
 
     @property
-    def payload(self) -> bytes:
+    def dump(self) -> bytes:
         """Сериализовать запись, патча разобранные поля шапки.
 
         Неизученные байты шапки и цепочка mhoh копируются из ``self.raw``;

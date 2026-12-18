@@ -70,6 +70,7 @@ class ITLHeader(BaseSection):
     OFF_LIB_UPDATE_TIMESTAMP = 0x70
 
     def __init__(self, raw_data: bytes):
+        super().__init__()
         if len(raw_data) < self.MIN_LEN:
             raise ValueError(f"header too short: {len(raw_data)} bytes")
         self.raw = bytes(raw_data)
@@ -250,7 +251,7 @@ class ITL:
         )
 
         self.body = self.decrypt_body(self.compressed_body)
-        self.msdh_sections = self.parse_msdh_sections(self.body)
+        self.inner_sections = self.parse_msdh_sections(self.body)
         self.verify()
 
     @property
@@ -274,9 +275,9 @@ class ITL:
         # setting envelope value
         self.header.crypt_len = value
         # setting encapsulated headers values - now only in MFDH
-        for section in self.msdh_sections:
-            if isinstance(section.inner_section, MFDH):
-                section.inner_section.crypt_len = value
+        for section in self.inner_sections:
+            if section.inner_sections and isinstance(section.inner_sections[0], MFDH):
+                section.inner_sections[0].crypt_len = value
 
     def decrypt_body(self, body_data: bytes) -> bytes:
         """Decrypt the prefix, then decompress the whole zlib stream."""
@@ -328,7 +329,7 @@ class ITL:
     def tracks(self) -> list[MITH]:
         """All mith records across the mlth sections (main + purchased)."""
         out: list[MITH] = []
-        for sec in self.msdh_sections:
+        for sec in self.inner_sections:
             if sec.kind == "mlth":
                 out.extend(sec.items)
         return out
@@ -339,7 +340,7 @@ class ITL:
         ``body_len`` is the uncompressed body length the mfdh block must
         account for. Raises ``ValueError`` on the first mismatch.
         """
-        for sec in self.msdh_sections:
+        for sec in self.inner_sections:
             sec.verify(self.header, body_len)
 
     def _inmemory_dump(self):
@@ -352,15 +353,11 @@ class ITL:
         ``compress_body`` writes; as a side effect it refreshes
         ``MFDH.uncompressed_len`` on the parsed block.
         """
-        body_len = sum(sec.total_len for sec in self.msdh_sections)
-        for sec in self.msdh_sections:
-            if isinstance(sec.inner_section, MFDH):
-                sec.inner_section.uncompressed_len = body_len + HEADER_SIZE
-        body = b"".join(
-            sec.raw_header
-            + (sec.inner_section.payload if sec.inner_section is not None else sec.payload)
-            for sec in self.msdh_sections
-        )
+        body_len = sum(sec.total_len for sec in self.inner_sections)
+        for sec in self.inner_sections:
+            if sec.inner_sections and isinstance(sec.inner_sections[0], MFDH):
+                sec.inner_sections[0].uncompressed_len = body_len + HEADER_SIZE
+        body = b"".join(sec.dump for sec in self.inner_sections)
         if len(body) != body_len:
             raise ValueError(
                 f"serialized size {len(body)} != sum of section total_len "
@@ -413,9 +410,9 @@ class ITL:
         """
         self._inmemory_dump()
         self.header.verify()
-        if len(self.msdh_sections) != self.header.msdh_count:
+        if len(self.inner_sections) != self.header.msdh_count:
             raise ValueError(
-                f"parsed {len(self.msdh_sections)} msdh sections != "
+                f"parsed {len(self.inner_sections)} msdh sections != "
                 f"header msdh_count {self.header.msdh_count}"
             )
         self._verify_dump()

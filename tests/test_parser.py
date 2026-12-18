@@ -225,7 +225,7 @@ class MSDHTests(unittest.TestCase):
         self.assertEqual(sec.kind, "mlth")
         self.assertEqual(sec.child, b"mlth")
         self.assertEqual(sec.payload, payload)
-        self.assertEqual(len(sec.raw_header), 0x60)
+        self.assertEqual(len(sec.raw), 0x60)
 
     def test_offset_is_respected(self):
         prefix = b"\x00" * 7
@@ -312,9 +312,9 @@ class MSDHTests(unittest.TestCase):
         sec = MSDH(make_msdh(9, make_mlah_payload(records)), 0)
 
         self.assertEqual(sec.kind, "mlah")
-        self.assertIsInstance(sec.inner_section, MLAH)
-        self.assertEqual(sec.inner_section.item_count, 1)
-        self.assertEqual(sec.inner_section.records[0].strings["album"], "Album")
+        self.assertIsInstance(sec.inner_sections[0], MLAH)
+        self.assertEqual(sec.inner_sections[0].item_count, 1)
+        self.assertEqual(sec.inner_sections[0].records[0].strings["album"], "Album")
         sec.verify()
 
     def test_replace_payload_refuses_parsed_mlah_section(self):
@@ -531,7 +531,7 @@ class MIAHTests(unittest.TestCase):
         item.album_id = 43
         item.verify()
 
-        out = item.payload
+        out = item.dump
 
         self.assertEqual(len(out), item.total_len)
         self.assertEqual(out[0x28], 100)
@@ -586,10 +586,10 @@ class MLAHTests(unittest.TestCase):
         payload = self.make_payload(2)
         block = MLAH(payload)
 
-        self.assertEqual(block.payload, payload)
+        self.assertEqual(block.dump, payload)
 
         block.records[0].rating = 100
-        out = block.payload
+        out = block.dump
         self.assertEqual(len(out), len(payload))
         self.assertEqual(out[block.header_len + 0x28], 100)
         reparsed = MLAH(out)
@@ -661,7 +661,7 @@ class SyntheticFullProcessTests(unittest.TestCase):
         self.assertEqual(len(out), reparsed.header.lib_len)
         self.assertEqual(
             reparsed.header.crypt_len,
-            reparsed.msdh_sections[0].inner_section.crypt_len,
+            reparsed.inner_sections[0].inner_sections[0].crypt_len,
         )
 
     def test_dump_reproduces_the_decrypted_body(self):
@@ -677,24 +677,24 @@ class SyntheticFullProcessTests(unittest.TestCase):
         self.assertEqual(reparsed.body, pristine)
 
     def test_inplace_payload_edit_is_written(self):
-        track = self.lib.msdh_sections[1]
+        track = self.lib.inner_sections[1]
         edited = b"mlth" + struct.pack("<II", 0x20, 1) + bytes(range(64, 128))
         self.assertEqual(len(edited), len(track.payload))
         track.replace_payload(edited)
 
         reparsed = ITL(self.lib.to_bytes())
 
-        self.assertEqual(reparsed.msdh_sections[1].payload, edited)
+        self.assertEqual(reparsed.inner_sections[1].payload, edited)
 
     def test_section_resize_refreshes_length_fields(self):
-        track = self.lib.msdh_sections[1]
+        track = self.lib.inner_sections[1]
         grown = track.payload + bytes(range(200))
         track.replace_payload(grown)
         # replace_payload keeps the frame consistent: total_len and the
-        # length field in raw_header follow the new payload.
+        # length field in the msdh header follow the new payload.
         self.assertEqual(track.total_len, track.header_len + len(grown))
         self.assertEqual(
-            struct.unpack_from("<I", track.raw_header, 0x08)[0], track.total_len
+            struct.unpack_from("<I", track.raw, 0x08)[0], track.total_len
         )
         # The dump refreshes the derived mfdh fields before comparing
         # sizes, so verify() stays green right after the edit.
@@ -702,9 +702,9 @@ class SyntheticFullProcessTests(unittest.TestCase):
 
         out = self.lib.to_bytes()
         reparsed = ITL(out)
-        mfdh = reparsed.msdh_sections[0].inner_section
+        mfdh = reparsed.inner_sections[0].inner_sections[0]
 
-        self.assertEqual(reparsed.msdh_sections[1].payload, grown)
+        self.assertEqual(reparsed.inner_sections[1].payload, grown)
         self.assertEqual(mfdh.uncompressed_len, len(reparsed.body) + 0x90)
         self.assertEqual(mfdh.crypt_len, reparsed.header.crypt_len)
         self.assertEqual(len(out), reparsed.header.lib_len)
@@ -713,17 +713,17 @@ class SyntheticFullProcessTests(unittest.TestCase):
         # Field-level edits on a parsed child (mfdh here) must land in the
         # written file. unknown_40 is parsed but not cross-checked, so the
         # edit is legal; everything else in the block must stay put.
-        mfdh = self.lib.msdh_sections[0].inner_section
+        mfdh = self.lib.inner_sections[0].inner_sections[0]
         assert isinstance(mfdh, MFDH)
-        original = mfdh.payload
+        original = mfdh.raw
         mfdh.unknown_40 += 1
 
         reparsed = ITL(self.lib.to_bytes())
-        saved = reparsed.msdh_sections[0].inner_section
+        saved = reparsed.inner_sections[0].inner_sections[0]
         assert isinstance(saved, MFDH)
 
         self.assertEqual(saved.unknown_40, mfdh.unknown_40)
-        self.assertEqual(saved.payload, original.replace(
+        self.assertEqual(saved.dump, original.replace(
             struct.pack("<I", mfdh.unknown_40 - 1),
             struct.pack("<I", mfdh.unknown_40),
             1,
@@ -740,7 +740,7 @@ class SyntheticFullProcessTests(unittest.TestCase):
     def test_desynced_frame_is_refused_on_save(self):
         # Hand-editing total_len away from the actual payload size must be
         # caught before anything gets written.
-        track = self.lib.msdh_sections[1]
+        track = self.lib.inner_sections[1]
         track.replace_payload(track.payload + b"extra")
         track.total_len -= 4
 
@@ -750,7 +750,7 @@ class SyntheticFullProcessTests(unittest.TestCase):
     def test_replace_payload_refuses_parsed_child_sections(self):
         # Swapping raw bytes under a parsed mfdh/mhgh child would be
         # silently ignored by the dump; the API refuses it outright.
-        mfdh_sec = self.lib.msdh_sections[0]
+        mfdh_sec = self.lib.inner_sections[0]
         with self.assertRaises(ValueError):
             mfdh_sec.replace_payload(mfdh_sec.payload)
 
@@ -762,7 +762,7 @@ class SyntheticFullProcessTests(unittest.TestCase):
 
         out = self.lib.to_bytes()
         reparsed = ITL(out)
-        mfdh = reparsed.msdh_sections[0].inner_section
+        mfdh = reparsed.inner_sections[0].inner_sections[0]
         assert isinstance(mfdh, MFDH)
 
         self.assertGreater(reparsed.header.crypt_len, 0)
@@ -773,7 +773,7 @@ class SyntheticFullProcessTests(unittest.TestCase):
         self.lib.crypt_len = 4096
 
         self.assertEqual(self.lib.header.crypt_len, 4096)
-        self.assertEqual(self.lib.msdh_sections[0].inner_section.crypt_len, 4096)
+        self.assertEqual(self.lib.inner_sections[0].inner_sections[0].crypt_len, 4096)
 
     def test_tracks_parses_mith_records(self):
         mith = make_mith(fields={0x10: ("<I", 7)}, mhohs=make_mhoh(2, "One"))
@@ -784,7 +784,7 @@ class SyntheticFullProcessTests(unittest.TestCase):
         self.assertEqual(len(tracks), 1)
         self.assertEqual(tracks[0].fields["track_id"], 7)
         self.assertEqual(tracks[0].values["name"], "One")
-        self.assertEqual(lib.msdh_sections[1].item_count, 1)
+        self.assertEqual(lib.inner_sections[1].item_count, 1)
 
 
 ITL_PATH = os.environ.get("ITL_TEST_PATH")
@@ -807,7 +807,7 @@ class LiveLibraryTests(unittest.TestCase):
         self.assertEqual(len(self.data), header.lib_len)
 
     def test_sections_are_contiguous_and_cover_the_body(self):
-        sections = self.lib.msdh_sections
+        sections = self.lib.inner_sections
 
         self.assertEqual(len(sections), self.lib.header.msdh_count)
         offset = 0
@@ -818,45 +818,46 @@ class LiveLibraryTests(unittest.TestCase):
             self.assertEqual(sec.end, sec.offset + sec.total_len)
             offset = sec.end
         self.assertEqual(offset, len(self.lib.body))
-        joined = b"".join(s.raw_header + s.payload for s in sections)
+        joined = b"".join(s.raw + s.payload for s in sections)
         self.assertEqual(joined, self.lib.body)
 
     def test_non_raw_sections_have_matching_child_magic(self):
-        for sec in self.lib.msdh_sections:
+        for sec in self.lib.inner_sections:
             if sec.subtype in (4, 19):
                 self.assertIsNone(sec.child)
             else:
                 self.assertEqual(sec.child, sec.kind.encode("ascii"))
 
     def test_mfdh_header_is_parsed_and_matches_envelope(self):
-        first = self.lib.msdh_sections[0]
+        first = self.lib.inner_sections[0]
 
         self.assertEqual(first.kind, "mfdh")
-        self.assertEqual(first.inner_section.itunes_version, self.lib.header.itunes_version)
-        self.assertEqual(first.inner_section.library_pid, self.lib.header.library_pid)
-        self.assertEqual(first.inner_section.track_count, self.lib.header.track_count)
+        self.assertEqual(first.inner_sections[0].itunes_version, self.lib.header.itunes_version)
+        self.assertEqual(first.inner_sections[0].library_pid, self.lib.header.library_pid)
+        self.assertEqual(first.inner_sections[0].track_count, self.lib.header.track_count)
 
     def test_mfdh_payload_roundtrips_and_reflects_edits(self):
-        first = self.lib.msdh_sections[0]
+        first = self.lib.inner_sections[0]
+        mfdh = first.inner_sections[0]
 
-        self.assertEqual(first.inner_section.payload, first.payload)
-        self.assertEqual(len(first.inner_section.payload), first.inner_section.LEN)
+        self.assertEqual(mfdh.dump, first.payload)
+        self.assertEqual(len(mfdh.dump), mfdh.LEN)
 
-        first.inner_section.uncompressed_len += 16
+        mfdh.uncompressed_len += 16
         try:
-            mutated = first.inner_section.payload
+            mutated = mfdh.dump
             self.assertEqual(
                 struct.unpack_from(
-                    "<I", mutated, first.inner_section.OFF_UNCOMPRESSED_LEN
+                    "<I", mutated, mfdh.OFF_UNCOMPRESSED_LEN
                 )[0],
-                first.inner_section.uncompressed_len,
+                mfdh.uncompressed_len,
             )
         finally:
-            first.inner_section.uncompressed_len -= 16
+            mfdh.uncompressed_len -= 16
 
     def test_mhgh_header_is_parsed(self):
-        sec = next(s for s in self.lib.msdh_sections if s.kind == "mhgh")
-        mhgh = sec.inner_section
+        sec = next(s for s in self.lib.inner_sections if s.kind == "mhgh")
+        mhgh = sec.inner_sections[0]
 
         self.assertIsNotNone(mhgh)
         self.assertEqual(mhgh.header_len, struct.unpack_from("<I", sec.payload, 4)[0])
@@ -866,14 +867,14 @@ class LiveLibraryTests(unittest.TestCase):
         self.assertTrue(mhgh.library_name)
 
     def test_mhgh_payload_roundtrips_and_reflects_edits(self):
-        sec = next(s for s in self.lib.msdh_sections if s.kind == "mhgh")
-        mhgh = sec.inner_section
+        sec = next(s for s in self.lib.inner_sections if s.kind == "mhgh")
+        mhgh = sec.inner_sections[0]
 
-        self.assertEqual(mhgh.payload, sec.payload)
+        self.assertEqual(mhgh.dump, sec.payload)
 
         mhgh.unknown_0C += 1
         try:
-            mutated = mhgh.payload
+            mutated = mhgh.dump
             self.assertEqual(
                 struct.unpack_from(
                     "<I", mutated, mhgh.OFF_UNKNOWN_0C
@@ -889,8 +890,8 @@ class LiveLibraryTests(unittest.TestCase):
             mhgh.unknown_0C -= 1
 
     def test_mlah_section_is_parsed(self):
-        sec = next(s for s in self.lib.msdh_sections if s.kind == "mlah")
-        mlah = sec.inner_section
+        sec = next(s for s in self.lib.inner_sections if s.kind == "mlah")
+        mlah = sec.inner_sections[0]
 
         self.assertIsInstance(mlah, MLAH)
         self.assertEqual(len(mlah.records), mlah.item_count)
@@ -903,8 +904,8 @@ class LiveLibraryTests(unittest.TestCase):
             self.assertLessEqual(set(rec.strings), {"album", "artist", "album_artist"})
 
     def test_first_album_fields(self):
-        sec = next(s for s in self.lib.msdh_sections if s.kind == "mlah")
-        first = sec.inner_section.records[0]
+        sec = next(s for s in self.lib.inner_sections if s.kind == "mlah")
+        first = sec.inner_sections[0].records[0]
 
         self.assertEqual(first.album_id, 68)
         self.assertEqual(
@@ -919,16 +920,16 @@ class LiveLibraryTests(unittest.TestCase):
         self.assertEqual(first.rating_flag, 0x20)
 
     def test_mlah_payload_roundtrips_and_reflects_edits(self):
-        sec = next(s for s in self.lib.msdh_sections if s.kind == "mlah")
-        mlah = sec.inner_section
+        sec = next(s for s in self.lib.inner_sections if s.kind == "mlah")
+        mlah = sec.inner_sections[0]
 
-        self.assertEqual(mlah.payload, sec.payload)
+        self.assertEqual(mlah.dump, sec.payload)
 
         first = mlah.records[0]
         original_rating = first.rating
         first.rating = 20
         try:
-            mutated = mlah.payload
+            mutated = mlah.dump
             self.assertEqual(len(mutated), len(sec.payload))
             expected = bytearray(sec.payload)
             expected[first.offset + MIAH.OFF_RATING] = 20
@@ -937,15 +938,15 @@ class LiveLibraryTests(unittest.TestCase):
             out = self.lib.to_bytes()
             reparsed = ITL(out)
             saved = next(
-                s for s in reparsed.msdh_sections if s.kind == "mlah"
-            ).inner_section
+                s for s in reparsed.inner_sections if s.kind == "mlah"
+            ).inner_sections[0]
             self.assertEqual(saved.records[0].rating, 20)
         finally:
             first.rating = original_rating
 
     def test_tracks_link_to_albums_by_album_id(self):
-        sec = next(s for s in self.lib.msdh_sections if s.kind == "mlah")
-        album_ids = {rec.album_id for rec in sec.inner_section.records}
+        sec = next(s for s in self.lib.inner_sections if s.kind == "mlah")
+        album_ids = {rec.album_id for rec in sec.inner_sections[0].records}
         tracks = self.lib.tracks()
 
         self.assertTrue(tracks)
@@ -959,8 +960,8 @@ class LiveLibraryTests(unittest.TestCase):
         self.assertEqual(reparsed.body, self.lib.body)
         self.assertEqual(len(out), reparsed.lib_len)
         self.assertEqual(
-            [s.kind for s in reparsed.msdh_sections],
-            [s.kind for s in self.lib.msdh_sections],
+            [s.kind for s in reparsed.inner_sections],
+            [s.kind for s in self.lib.inner_sections],
         )
 
     def test_dump_reproduces_the_decrypted_body(self):
@@ -974,7 +975,7 @@ class LiveLibraryTests(unittest.TestCase):
         self.assertEqual(self.lib.body, pristine)
 
     def test_tracks_parse_out_of_the_mlth_sections(self):
-        sections = [s for s in self.lib.msdh_sections if s.kind == "mlth"]
+        sections = [s for s in self.lib.inner_sections if s.kind == "mlth"]
 
         self.assertEqual(len(sections), 2)  # main list + purchased items
         expected = sum(s.item_count for s in sections)

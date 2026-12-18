@@ -108,9 +108,9 @@ class MHGH(BaseSection):
         payload must not change size. Raises ``ValueError`` on the first
         mismatch.
         """
-        if len(self.payload) != len(self.raw):
+        if len(self.dump) != len(self.raw):
             raise ValueError(
-                f"mhgh payload serialized to {len(self.payload)} != "
+                f"mhgh payload serialized to {len(self.dump)} != "
                 f"{len(self.raw)}"
             )
 
@@ -155,7 +155,7 @@ class MHGH(BaseSection):
         return self.entry_values.get("library_name")
 
     @property
-    def payload(self) -> bytes:
+    def dump(self) -> bytes:
         """Serialize the block, patching known header fields.
 
         Unknown bytes, the reserved header region and the entry bytes are
