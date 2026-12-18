@@ -6,6 +6,7 @@ from app.sections.base import BaseSection
 from app.sections.mhgh import MHGH
 from app.sections.mith import MITH
 from app.sections.mfdh import MFDH
+from app.sections.mlah import MLAH
 
 if TYPE_CHECKING:
     # Annotations only; a runtime import would cycle (parser imports msdh).
@@ -48,12 +49,12 @@ class MSDH(BaseSection):
         self._item_offsets: list[int] | None = None
         self._items: "list[MITH] | None" = None
         self._first_item: "MITH | None" = None
-        # Filled by parse_section() for the parsed child subtypes (mfdh,
-        # mhgh); None for raw/unknown payloads.
         if self.subtype == 16:
             self.inner_section = MFDH(self.payload)
         elif self.subtype == 12:
             self.inner_section = MHGH(self.payload)
+        elif self.subtype == 9:
+            self.inner_section = MLAH(self.payload)
         else:
             self.inner_section = None
 
@@ -124,7 +125,7 @@ class MSDH(BaseSection):
         stays consistent through ``verify`` right after an edit.
 
         Only for sections whose payload is an opaque byte range (list,
-        raw and unknown subtypes): a parsed child (mfdh/mhgh) is
+        raw and unknown subtypes): a parsed child (mfdh/mhgh/mlah) is
         serialized from its fields, so swapping raw bytes would be
         silently ignored by the dump — such sections are edited through
         their parsed attributes instead.
@@ -150,8 +151,9 @@ class MSDH(BaseSection):
         The serialized size (``raw_header`` plus the child's serialized
         payload, or the raw payload for unparsed subtypes) must equal
         ``total_len``. An mfdh child additionally requires the envelope
-        and body length for its cross-checks; an mhgh child verifies
-        without context. Raises ``ValueError`` on the first mismatch.
+        and body length for its cross-checks; an mhgh or mlah child
+        verifies without context. Raises ``ValueError`` on the first
+        mismatch.
         """
         payload_len = (
             len(self.inner_section.payload)
