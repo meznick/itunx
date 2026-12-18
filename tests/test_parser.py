@@ -32,7 +32,9 @@ from app import (
 from app.parser import ITLHeader, ITL
 from app.sections.mfdh import MFDH
 from app.sections.mhoh import MHOH
+from app.sections.miah import MIAH
 from app.sections.mith import MITH
+from app.sections.mlah import MLAH
 from app.sections.msdh import MSDH
 from app.utils import mac_epoch_to_dt
 
@@ -142,6 +144,37 @@ def make_mith(
 def make_list_payload(records: bytes, header_len: int = 0x20) -> bytes:
     """Build the mlth/mlph child header for ``records``."""
     head = b"mlth" + struct.pack("<II", header_len, 1)
+    return head + b"\x00" * (header_len - len(head)) + records
+
+
+def make_miah(
+    fields: dict[int, tuple[str, int]] | None = None,
+    mhohs: bytes = b"",
+    header_len: int = 0x58,
+) -> bytes:
+    """Собрать одну запись miah с фиксированной шапкой и mhoh-потомками."""
+    header = bytearray(header_len)
+    header[0:4] = b"miah"
+    struct.pack_into("<I", header, 4, header_len)
+    struct.pack_into("<I", header, 8, header_len + len(mhohs))
+    for offset, (fmt, value) in (fields or {}).items():
+        struct.pack_into(fmt, header, offset, value)
+    return bytes(header) + mhohs
+
+
+def make_mlah_payload(
+    records: bytes,
+    header_len: int = 0x5C,
+    count: int | None = None,
+) -> bytes:
+    """Собрать шапку списка mlah для ``records`` (count — авто, если None)."""
+    if count is None:
+        count = 0
+        off = 0
+        while records[off:off + 4] == b"miah":
+            count += 1
+            off += struct.unpack_from("<I", records, off + 8)[0]
+    head = b"mlah" + struct.pack("<II", header_len, count)
     return head + b"\x00" * (header_len - len(head)) + records
 
 
@@ -271,6 +304,26 @@ class MSDHTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             sec.items
 
+    def test_mlah_child_is_parsed(self):
+        records = make_miah(
+            fields={0x0C: ("<I", 1), 0x10: ("<I", 7), 0x28: ("<B", 60)},
+            mhohs=make_mhoh(300, "Album"),
+        )
+        sec = MSDH(make_msdh(9, make_mlah_payload(records)), 0)
+
+        self.assertEqual(sec.kind, "mlah")
+        self.assertIsInstance(sec.inner_section, MLAH)
+        self.assertEqual(sec.inner_section.item_count, 1)
+        self.assertEqual(sec.inner_section.records[0].strings["album"], "Album")
+        sec.verify()
+
+    def test_replace_payload_refuses_parsed_mlah_section(self):
+        records = make_miah(fields={0x0C: ("<I", 0)})
+        sec = MSDH(make_msdh(9, make_mlah_payload(records)), 0)
+
+        with self.assertRaises(ValueError):
+            sec.replace_payload(sec.payload)
+
 
 class MHOHTests(unittest.TestCase):
     def test_decodes_utf8_text_element(self):
@@ -388,6 +441,168 @@ class MITHTests(unittest.TestCase):
             mac_epoch_to_dt(2082844800), dt.datetime(1970, 1, 1)
         )
 
+
+class MIAHTests(unittest.TestCase):
+    def make_record(self) -> bytes:
+        return make_miah(
+            fields={
+                0x0C: ("<I", 3),
+                0x10: ("<I", 42),
+                0x14: ("<Q", 0x1122334455667788),
+                0x1D: ("<B", 1),
+                0x20: ("<Q", 0xAABBCCDDEEFF0011),
+                0x28: ("<B", 80),
+                0x29: ("<B", 0x20),
+            },
+            mhohs=(
+                make_mhoh(300, "Album")
+                + make_mhoh(301, "Artist")
+                + make_mhoh(302, "Album Artist")
+            ),
+        )
+
+    def test_parses_scalars_and_text_children(self):
+        record = self.make_record()
+        item = MIAH(record, 0)
+
+        self.assertEqual(item.offset, 0)
+        self.assertEqual(item.total_len, len(record))
+        self.assertEqual(item.child_count, 3)
+        self.assertEqual(item.album_id, 42)
+        self.assertEqual(item.album_pid, 0x1122334455667788)
+        self.assertEqual(item.compilation, 1)
+        self.assertEqual(item.unknown_20, 0xAABBCCDDEEFF0011)
+        self.assertEqual(item.rating, 80)
+        self.assertEqual(item.rating_flag, 0x20)
+        self.assertEqual(item.strings["album"], "Album")
+        self.assertEqual(item.strings["artist"], "Artist")
+        self.assertEqual(item.strings["album_artist"], "Album Artist")
+        self.assertEqual(len(item.inner_sections), 3)
+        self.assertEqual(item.unknown, [])
+
+    def test_offset_is_respected(self):
+        prefix = b"\x00" * 7
+        item = MIAH(prefix + self.make_record(), len(prefix))
+
+        self.assertEqual(item.offset, 7)
+        self.assertEqual(item.raw_header[:4], b"miah")
+        self.assertEqual(item.strings["album"], "Album")
+
+    def test_verify_catches_child_count_mismatch(self):
+        record = bytearray(self.make_record())
+        struct.pack_into("<I", record, 0x0C, 2)
+        item = MIAH(bytes(record), 0)
+
+        with self.assertRaises(ValueError):
+            item.verify()
+
+    def test_verify_catches_chain_not_covering_record(self):
+        record = make_miah(
+            fields={0x0C: ("<I", 1)},
+            mhohs=make_mhoh(300, "Album") + b"\x00" * 4,
+        )
+        item = MIAH(record, 0)
+
+        with self.assertRaises(ValueError):
+            item.verify()
+
+    def test_non_text_child_stays_opaque(self):
+        record = make_miah(
+            fields={0x0C: ("<I", 1)},
+            mhohs=make_mhoh(50, None),
+        )
+        item = MIAH(record, 0)
+        item.verify()
+
+        self.assertEqual(item.strings, {})
+        self.assertEqual(len(item.unknown), 1)
+        mhoh_type, payload_offset, payload_len = item.unknown[0]
+        self.assertEqual(mhoh_type, 50)
+        self.assertEqual(item.end - payload_offset, payload_len)
+
+    def test_rejects_truncated_record(self):
+        with self.assertRaises(AssertionError):
+            MIAH(self.make_record()[:-1], 0)
+
+    def test_payload_reflects_edits(self):
+        item = MIAH(self.make_record(), 0)
+        item.rating = 100
+        item.rating_flag = 0x01
+        item.album_id = 43
+        item.verify()
+
+        out = item.payload
+
+        self.assertEqual(len(out), item.total_len)
+        self.assertEqual(out[0x28], 100)
+        self.assertEqual(out[0x29], 0x01)
+        self.assertEqual(struct.unpack_from("<I", out, 0x10)[0], 43)
+        # всё, кроме пропатченных полей, — байт-в-байт из исходной записи
+        self.assertEqual(out[0x2A:], item.raw[0x2A:])
+
+
+class MLAHTests(unittest.TestCase):
+    def make_payload(self, count: int = 1) -> bytes:
+        records = b""
+        for i in range(count):
+            records += make_miah(
+                fields={
+                    0x0C: ("<I", 1),
+                    0x10: ("<I", i + 1),
+                    0x28: ("<B", 80),
+                },
+                mhohs=make_mhoh(300, f"Album {i + 1}"),
+            )
+        return make_mlah_payload(records)
+
+    def test_parses_header_and_records(self):
+        block = MLAH(self.make_payload(2))
+
+        self.assertEqual(block.header_len, 0x5C)
+        self.assertEqual(block.item_count, 2)
+        self.assertEqual(len(block.records), 2)
+        self.assertEqual(block.records[0].album_id, 1)
+        self.assertEqual(block.records[1].album_id, 2)
+        self.assertEqual(block.records[1].strings["album"], "Album 2")
+        self.assertEqual(block.records_end, len(block.raw))
+
+    def test_verify_passes_on_well_formed_block(self):
+        MLAH(self.make_payload(2)).verify()
+
+    def test_verify_catches_item_count_mismatch(self):
+        bad = bytearray(self.make_payload(2))
+        struct.pack_into("<I", bad, 8, 3)
+
+        with self.assertRaises(ValueError):
+            MLAH(bytes(bad)).verify()
+
+    def test_verify_catches_records_not_covering_payload(self):
+        payload = self.make_payload(1) + b"\x00" * 16
+
+        with self.assertRaises(ValueError):
+            MLAH(payload).verify()
+
+    def test_payload_roundtrips_and_reflects_edits(self):
+        payload = self.make_payload(2)
+        block = MLAH(payload)
+
+        self.assertEqual(block.payload, payload)
+
+        block.records[0].rating = 100
+        out = block.payload
+        self.assertEqual(len(out), len(payload))
+        self.assertEqual(out[block.header_len + 0x28], 100)
+        reparsed = MLAH(out)
+        self.assertEqual(reparsed.records[0].rating, 100)
+        self.assertEqual(reparsed.records[1].rating, 80)
+
+    def test_rejects_bad_magic(self):
+        with self.assertRaises(ValueError):
+            MLAH(b"nope" + b"\x00" * 32)
+
+    def test_rejects_short_block(self):
+        with self.assertRaises(ValueError):
+            MLAH(b"mlah" + b"\x00" * 4)
 
 
 class ITLHeaderTests(unittest.TestCase):
@@ -672,6 +887,70 @@ class LiveLibraryTests(unittest.TestCase):
             ))
         finally:
             mhgh.unknown_0C -= 1
+
+    def test_mlah_section_is_parsed(self):
+        sec = next(s for s in self.lib.msdh_sections if s.kind == "mlah")
+        mlah = sec.inner_section
+
+        self.assertIsInstance(mlah, MLAH)
+        self.assertEqual(len(mlah.records), mlah.item_count)
+        self.assertEqual(mlah.item_count, self.lib.header.album_count)
+        self.assertEqual(mlah.records_end, len(mlah.raw))
+        for rec in mlah.records:
+            self.assertEqual(rec.child_count, len(rec.inner_sections))
+            self.assertLessEqual(rec.rating, 100)
+            self.assertIn(rec.rating_flag, (0x00, 0x01, 0x20))
+            self.assertLessEqual(set(rec.strings), {"album", "artist", "album_artist"})
+
+    def test_first_album_fields(self):
+        sec = next(s for s in self.lib.msdh_sections if s.kind == "mlah")
+        first = sec.inner_section.records[0]
+
+        self.assertEqual(first.album_id, 68)
+        self.assertEqual(
+            first.strings,
+            {
+                "album": "Very Super Famous - Single",
+                "artist": "Jon Lajoie",
+                "album_artist": "Jon Lajoie",
+            },
+        )
+        self.assertEqual(first.rating, 100)
+        self.assertEqual(first.rating_flag, 0x20)
+
+    def test_mlah_payload_roundtrips_and_reflects_edits(self):
+        sec = next(s for s in self.lib.msdh_sections if s.kind == "mlah")
+        mlah = sec.inner_section
+
+        self.assertEqual(mlah.payload, sec.payload)
+
+        first = mlah.records[0]
+        original_rating = first.rating
+        first.rating = 20
+        try:
+            mutated = mlah.payload
+            self.assertEqual(len(mutated), len(sec.payload))
+            expected = bytearray(sec.payload)
+            expected[first.offset + MIAH.OFF_RATING] = 20
+            self.assertEqual(mutated, bytes(expected))
+
+            out = self.lib.to_bytes()
+            reparsed = ITL(out)
+            saved = next(
+                s for s in reparsed.msdh_sections if s.kind == "mlah"
+            ).inner_section
+            self.assertEqual(saved.records[0].rating, 20)
+        finally:
+            first.rating = original_rating
+
+    def test_tracks_link_to_albums_by_album_id(self):
+        sec = next(s for s in self.lib.msdh_sections if s.kind == "mlah")
+        album_ids = {rec.album_id for rec in sec.inner_section.records}
+        tracks = self.lib.tracks()
+
+        self.assertTrue(tracks)
+        for track in tracks:
+            self.assertIn(track.fields["album_id"], album_ids)
 
     def test_roundtrip_preserves_the_decrypted_body(self):
         out = self.lib.to_bytes()
