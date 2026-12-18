@@ -60,6 +60,8 @@ MITH_FIELDS = (
               "0x01 store explicit, 0x02 clean, 0x04 manual explicit."),
     MithField("skip_count", 0xD8, "<I", 4, "u32",
               "Number of skips."),
+    MithField("album_id", 0xDC, "<I", 4, "u32",
+              "Ссылка на альбом: совпадает с miah @0x10 (VERIFIED)."),
 )
 MITH_BY_NAME = {field.name: field for field in MITH_FIELDS}
 
@@ -82,6 +84,10 @@ MHOH_TYPES = {
     32: "sort_artist",
     54: "cloud_artwork_plist",
     60: "owner_name?",        # hypothesis: library owner / account display name
+    # Строки записи альбома (`miah`): mhoh с 24-байтовыми заголовками.
+    300: "album",
+    301: "artist",
+    302: "album_artist",
 }
 
 # mhoh types whose payload follows the known encoding/length/text layout
@@ -90,7 +96,9 @@ MHOH_TYPES = {
 # string layout: there the length field is not a character count, and
 # trusting it can read gigabytes past the record (the type-56 leak fixed
 # 2026-12-08).
-TEXT_MHOH_TYPES = frozenset({2, 3, 4, 5, 8, 11, 12, 13, 14, 27, 30, 31, 32})
+TEXT_MHOH_TYPES = frozenset(
+    {2, 3, 4, 5, 8, 11, 12, 13, 14, 27, 30, 31, 32, 300, 301, 302}
+)
 
 TEXT_ENCODINGS = {1: "utf-16-le", 3: "utf-8"}
 
