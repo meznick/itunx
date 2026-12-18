@@ -61,7 +61,6 @@ class MIAH(BaseSection):
         self.raw = bytes(raw_data[offset:self.end])
         self.raw_header = self.raw[:self.header_len]
 
-        # todo: in documentation create directory of mhoh types
         # Обход цепочки дочерних mhoh; текстовые типы 300/301/302
         # декодируются, прочие типы остаются непрозрачными диапазонами.
         self.inner_sections: list[MHOH] = []
