@@ -79,7 +79,7 @@ flowchart TB
   `Music Folder`), **514 — встроенный XML plist с per-track play-state
   ключами `bktm`/`hbpl`/`plct`/`tstm`/`version`** (наблюдение 2026-12-17:
   на живой библиотеке этот plist лежит именно в `mhgh` 514, а не в
-  `mfdh`; комментарий `app/parser.py:310` называет его mfdh-вложенным).
+  `mfdh`; комментарий `app/parser.py:308` называет его mfdh-вложенным).
 - **Списки** (`mlah`/`mlih`/`mlth`/`mlph`/`mlsh`/`mlrh`/`mlqh`) — payload
   начинается с собственной шапки списка (`header_len` @+4, `item_count`
   @+8), затем записи, сцепленные по `total_len` @+8.

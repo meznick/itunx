@@ -17,8 +17,6 @@ decrypted body; ``offset`` on a record and the field ranges returned by
 
 Format notes and verified offsets: NOTES.md §3. Structure diagrams:
 docs/DIAGRAM_PHYSICAL.md and docs/DIAGRAM_LOGICAL.md.
-
-# todo: add structure.md files for every pass of project with instructions for agent
 """
 
 import struct
