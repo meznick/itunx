@@ -14,8 +14,8 @@ PYTHON ?= .venv/bin/python
 ITL ?= tests/test_library.itl
 
 WEB_PYTHON ?= .venv/bin/python
-WEB_ITL ?= /nvme2tb/iTunes/iTunes Library.itl
-PORT ?= 8000
+WEB_ITL ?= tests/test_library.itl
+PORT ?= 8001
 
 .PHONY: test web
 test:
