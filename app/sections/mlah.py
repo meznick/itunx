@@ -18,10 +18,8 @@ class MLAH(BaseSection):
     OFF_MAGIC = 0x00
     OFF_HEADER_LEN = 0x04
     OFF_ITEM_COUNT = 0x08
-    OFF_UNKNOWN_0C = 0x0C   # 1: seems that this one is not unknown, it's just
-                            # reserved / padding filled by 0.
-                            # if it's not than at least need to rename to match project's
-                            # unknown static offset naming convention
+    OFF_UNKNOWN_0C = 0x0C
+
     def __init__(self, raw_data: bytes):
         if len(raw_data) < 16:
             raise ValueError(f"mlah block too short: {len(raw_data)} bytes")
