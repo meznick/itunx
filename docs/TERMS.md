@@ -29,9 +29,14 @@
   файл → конверт → тело → `msdh`-фреймы
   ([DIAGRAM_PHYSICAL.md](DIAGRAM_PHYSICAL.md)) и фрейм → вложенные секции
   и записи ([DIAGRAM_LOGICAL.md](DIAGRAM_LOGICAL.md)).
-- **Блоки `.itl`** — `msdh` → `mfdh`/`mhgh`/`mlth` → `mith` → `mhoh`;
-  `mlah`/`miah` — альбомы, `mlih`/`miih` — артисты, `mlph`/`miph` —
-  плейлисты, `mtph` — член плейлиста.
+- **Блоки `.itl`** — `msdh` → `mfdh`/`mhgh`/`mlah`/`mlth` → `mith`/`miah` →
+  `mhoh`; `mlah`/`miah` — альбомы (расшифровка «master iTunes album header» —
+  гипотеза), `mlih`/`miih` — артисты, `mlph`/`miph` — плейлисты, `mtph` —
+  член плейлиста.
+- **Album ID / Album PID** — `miah` @0x10 (u32) и @0x14 (u64): внутренний
+  номер и персистентный идентификатор альбома. Трек ссылается на альбом
+  через `mith` @0xDC (= Album ID); Album PID в теле больше нигде не
+  встречается. Флаг сборника — `miah` @0x1D.
 - **Второй `mlth`** — список купленного (те же треки без location);
   дедупликация — брать запись с location.
 - **Маркер «куплено, но не скачано»** — нет location-полей + есть mhoh

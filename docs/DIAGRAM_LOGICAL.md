@@ -17,9 +17,9 @@ flowchart TB
     MSDH --> MHGH["mhgh · header_len=0x118<br/>mhoh* · 24 B headers<br/>types 503 / 508 / 511 / 514 / 517"]
     MHGH --> MHOH_G["514 · XML plist<br/>per-track play state: bktm / hbpl / plct / tstm / version"]
 
-    MSDH --> MLAH["mlah · list header"]
-    MLAH --> MIAH["miah · hlen=88"]
-    MIAH --> MHOH_A["mhoh*"]
+    MSDH --> MLAH["mlah · list header<br/>item_count @+8"]
+    MLAH --> MIAH["miah · hlen=88<br/>child_count @0xC · Album ID @0x10<br/>Album PID @0x14 · rating/flag @0x28/@0x29"]
+    MIAH --> MHOH_A["mhoh* · 24 B headers<br/>300 альбом / 301 артист / 302 album artist"]
 
     MSDH --> MLIH["mlih · list header"]
     MLIH --> MIIH["miih · hlen=100"]
@@ -83,12 +83,16 @@ flowchart TB
 - **Списки** (`mlah`/`mlih`/`mlth`/`mlph`/`mlsh`/`mlrh`/`mlqh`) — payload
   начинается с собственной шапки списка (`header_len` @+4, `item_count`
   @+8), затем записи, сцепленные по `total_len` @+8.
-- **`miah`** (`mlah`, `hlen=88`) и **`miih`** (`mlih`, `hlen=100`) — записи
-  альбомов и артистов; строки — свои `mhoh`-типы (300/301/302 у `miah`).
-  `miah` рейтинг/флаг — @0x28/@0x29 (FUNDAMENTALS §8).
-- **`mith`** (`mlth`, `hlen=756`) — fixed-header скаляров + цепочка `mhoh`
-  с 16-байтными заголовками (типы 2..60; текстовые типы 2/3/4/5/8/11/12/13/
-  14/27/30/31/32, остальные непрозрачны).
+- **`miah`** (`mlah`, `hlen=88`): `child_count` @0xC (число mhoh-потомков),
+  **Album ID** @0x10 (на него ссылается трек — `mith` @0xDC, см.
+  FUNDAMENTALS §5), **Album PID** @0x14 (уникален, в теле больше нигде не
+  встречается), флаг сборника @0x1D, рейтинг/флаг @0x28/@0x29
+  (FUNDAMENTALS §8). Строки — свои `mhoh` с **24-байтовыми заголовками**:
+  300 альбом, 301 артист, 302 album artist.
+- **`miih`** (`mlih`, `hlen=100`) — записи артистов, не разобраны.
+- **`mith`** (`mlth`, `hlen=756`) — fixed-header скаляров (в т.ч. Album ID
+  @0xDC) + цепочка `mhoh` с 16-байтными заголовками (типы 2..60; текстовые
+  типы 2/3/4/5/8/11/12/13/14/27/30/31/32, остальные непрозрачны).
 - **`miph`** (`mlph`, `hlen=3500`) — запись плейлиста: `mtph` (84 B на
   члена) и `mhoh` лежат внутри payload; парсер `miph` не разбирает и держит
   байты непрозрачными.
