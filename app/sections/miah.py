@@ -67,8 +67,6 @@ class MIAH(BaseSection):
         off = offset + self.header_len
         while off + 16 <= self.end and str(raw_data[off:off + 4]) == str(MHOH.MAGIC):
             el = MHOH(raw_data, off)
-            # todo: verify that each header (section) class has same logic in parsing
-            #   incapsulated sections: only inners_sections, no additional data lists
             self.inner_sections.append(el)
             off += el.total_len
         # Смещение, где остановился обход; verify() проверяет, что цепочка
@@ -94,13 +92,13 @@ class MIAH(BaseSection):
         ]
 
     def verify(self) -> None:
-        """Проверить самосогласованность записи.
+        """Проверить собственные инварианты записи.
 
-        Границы кадра, число дочерних mhoh из шапки @0x0C равно числу
+        Границы кадра, число дочерних mhoh из оффсета @0x0C равно числу
         пройденных элементов (VERIFIED на живой библиотеке: совпадает во
-        всех 629 записях), цепочка mhoh покрывает запись ровно до конца,
-        каждый элемент не выходит за запись; каскад в ``MHOH.verify``.
-        Raises ``ValueError`` на первом расхождении.
+        всех 629 записях), цепочка mhoh покрывает запись ровно до конца
+        (у miah есть total_len); каскад в ``MHOH.verify``. Raises
+        ``ValueError`` на первом расхождении.
         """
         if not 16 <= self.header_len <= self.total_len:
             raise ValueError(
@@ -122,14 +120,7 @@ class MIAH(BaseSection):
                 f"miah at 0x{self.offset:X}: mhoh chain ends at "
                 f"0x{self.section_end:X}, record ends at 0x{self.end:X}"
             )
-        for el in self.inner_sections:
-            if el.end > self.end:
-                raise ValueError(
-                    f"miah at 0x{self.offset:X}: mhoh type {el.type} at "
-                    f"0x{el.offset:X} runs to 0x{el.end:X}, past the record "
-                    f"end 0x{self.end:X}"
-                )
-            el.verify()
+        self.verify_inner()
 
     @property
     def dump(self) -> bytes:

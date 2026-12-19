@@ -143,9 +143,6 @@ class MSDH(BaseSection):
 
         :raises: ValueError
         """
-        # todo: here and in other verify(): verification should check only current
-        #   section size. only case where section has field 'total length' dumpable
-        #   or when child is raw class
         if len(self.inner_sections) != 1:
             raise ValueError(
                 f"msdh {self.kind!r} at 0x{self.offset:X}: expected exactly "

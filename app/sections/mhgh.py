@@ -1,21 +1,19 @@
 import struct
 
-from app import TEXT_ENCODINGS
 from app.sections.base import BaseSection
 from app.sections.mhoh import MHOH
 
 
 class MHGH(BaseSection):
-    """
-    The mhgh block: library-level info and the media-folder path.
+    """Блок mhgh: информация о библиотеке и путь медиатеки.
 
-    The block opens with a variable-length little-endian header (magic,
-    header length, child count, one unknown u32, then reserved bytes up to
-    the header length) followed by ``mhoh`` entries with **24-byte** headers
-    (the standard mhoh header is 16). The entries are of types 503, 508,
-    511, 514 and 517; only 508 carries the usual enc/slen/8-zero string
-    layout, type 511 (the media-folder path) is a bare UTF-16LE string, and
-    503/514/517 have opaque binary payloads.
+    Открывается шапкой переменной длины (little-endian: magic, header_len,
+    число потомков, один неизвестный u32, затем резерв до header_len),
+    за ней идут записи ``mhoh`` с **24-байтовыми** заголовками (стандартный
+    заголовок mhoh — 16). Типы записей: 503, 508, 511, 514 и 517. 508
+    следует обычной раскладке enc/slen/8 нулей и декодируется ``MHOH``
+    (есть в ``TEXT_MHOH_TYPES``); 511 (путь медиатеки) — голая строка
+    UTF-16LE без enc/slen; 503/514/517 — непрозрачные бинарные payload'ы.
     """
 
     MAGIC = b"mhgh"
@@ -24,22 +22,12 @@ class MHGH(BaseSection):
     OFF_HEADER_LEN = 0x04
     OFF_CHILD_COUNT = 0x08
     OFF_UNKNOWN_0C = 0x0C
-    # The reserved header region between 0x10 and ``header_len`` is
-    # preserved verbatim; its semantics are still unknown.
+    # Резерв между 0x10 и ``header_len`` сохраняется байт-в-байт;
+    # его семантика неизвестна.
 
-    # Entry types seen in the mhgh block (NOTES.md §3.6.1). 511 is the
-    # verified media-folder path; 514 starts with an ``<?xml`` plist;
-    # 517 is described as a nested msdh in NOTES, but in the live library
-    # its payload is a 16-byte blob, not an msdh magic. 508 decodes to the
-    # library display name ("user — медиатека") — plausible, unverified.
-    ENTRY_NAMES = {
-        503: "binary_503",
-        508: "library_name",
-        511: "media_folder",
-        514: "xml_plist",
-        517: "binary_517",
-    }
-
+    # Типы записей блока mhgh. 511 — проверенный путь
+    # медиатеки (UNC); 514 начинается с ``<?xml`` plist; 517 16-байтовый блоб,
+    # 508 декодируется в отображаемое имя библиотеки
     def __init__(self, raw_data: bytes):
         super().__init__()
         if len(raw_data) < 16:
@@ -61,123 +49,79 @@ class MHGH(BaseSection):
         )[0]
         self.unknown_0C = struct.unpack_from("<I", self.raw, self.OFF_UNKNOWN_0C)[0]
 
-        # Walk the mhoh entries. MHOH parses the structure; the strings are
-        # decoded here because the mhgh variants do not follow the standard
-        # TEXT_MHOH_TYPES layout (and 508 is not in that set anyway).
-        self.entries: list[MHOH] = []
-        self.entry_values: dict[str, str] = {}
+        # Обход записей mhoh. MHOH разбирает фрейм и декодирует текстовые
+        # типы (508 — через TEXT_MHOH_TYPES), payload остальных типов
+        # остаётся непрозрачным.
+        self.inner_sections: list[MHOH] = []
         off = self.header_len
         while off + 16 <= len(self.raw) and self.raw.startswith(MHOH.MAGIC, off):
             el = MHOH(self.raw, off)
-            name = self.ENTRY_NAMES.get(el.type, f"type_{el.type}")
-            if el.type == 511:
-                # Bare UTF-16LE string, no enc/slen (VERIFIED: the UNC
-                # media-folder path, cross-checked with XML "Music Folder").
-                stop = min(el.end, len(self.raw))
-                self.entry_values[name] = self.raw[el.payload_offset:stop].decode(
-                    "utf-16-le", "replace"
-                ).rstrip("\x00")
-            elif el.type == 508:
-                # Standard string layout: enc, byte length, 8 zeros, data.
-                enc = struct.unpack_from("<I", self.raw, el.payload_offset)[0]
-                data_len = struct.unpack_from(
-                    "<I", self.raw, el.payload_offset + 4
-                )[0]
-                data_offset = el.payload_offset + 16
-                stop = min(data_offset + data_len, el.end)
-                self.entry_values[name] = self.raw[data_offset:stop].decode(
-                    TEXT_ENCODINGS.get(enc, "utf-8"), "replace"
-                )
-            else:
-                # do not parse containers that are useless (xml, unknowns)
-                pass
-            self.entries.append(el)
+            self.inner_sections.append(el)
             if el.total_len <= 0:
                 break
             off += el.total_len
-        # Offset where the walk stopped; verify() checks it covers the
-        # payload exactly (no trailing garbage, no early stop).
-        self.entries_end = off
 
     def verify(self) -> None:
-        """
-        Check the block's internal invariants.
+        """Проверить собственные инварианты блока.
 
-        The child count at +8 must equal the number of walked entries (in
-        our iTunes version it is a count, not a length — NOTES §3.6.1),
-        the entries must cover the payload exactly, and the serialized
-        payload must not change size. Raises ``ValueError`` on the first
-        mismatch.
+        Число записей из оффсета @+8 равно числу пройденных записей (в нашей
+        версии iTunes это счётчик; каскад в
+        ``MHOH.verify``. Покрытие payload проверяет ``MSDH.verify`` по
+        ``total_len`` (у mhgh нет собственного поля полной длины).
+        Raises ``ValueError`` на первом расхождении.
         """
-        if len(self.dump) != len(self.raw):
-            raise ValueError(
-                f"mhgh payload serialized to {len(self.dump)} != "
-                f"{len(self.raw)}"
-            )
-
-        if self.child_count != len(self.entries):
+        if self.child_count != len(self.inner_sections):
             raise ValueError(
                 f"mhgh child count {self.child_count} != "
-                f"{len(self.entries)} walked entries"
+                f"{len(self.inner_sections)} walked entries"
             )
-
-        if self.entries_end != len(self.raw):
-            raise ValueError(
-                f"mhgh entries end at 0x{self.entries_end:X}, "
-                f"payload ends at 0x{len(self.raw):X}"
-            )
-
-        # Cascade down: each entry re-checks its own frame layout. For the
-        # standard text types (in mith records) MHOH.verify also flags a
-        # declared text length that bleeds past the element; 508 is not in
-        # TEXT_MHOH_TYPES, so mhgh re-checks that layout itself below.
-        for el in self.entries:
-            el.verify()
-            if el.type == 508:
-                data_len = struct.unpack_from(
-                    "<I", self.raw, el.payload_offset + 4
-                )[0]
-                if el.payload_offset + 16 + data_len > el.end:
-                    raise ValueError(
-                        f"mhgh 508 entry at 0x{el.offset:X}: text length "
-                        f"{data_len} runs past the element end 0x{el.end:X}"
-                    )
+        self.verify_inner()
 
     @property
     def media_folder(self) -> str | None:
-        """The type-511 media-folder path (UNC), or None for libraries
-        without the field (the old DEV corpus had none — NOTES §3.6.1)."""
-        return self.entry_values.get("media_folder")
+        """Путь медиатеки типа 511 (UNC) или None, если поля нет."""
+        for el in self.inner_sections:
+            if el.type == 511:
+                # Голая строка UTF-16LE, без enc/slen (VERIFIED: UNC-путь
+                # медиатеки, сверен с XML "Music Folder").
+                stop = min(el.end, len(self.raw))
+                return self.raw[el.payload_offset:stop].decode(
+                    "utf-16-le", "replace"
+                ).rstrip("\x00")
+        return None
 
     @property
     def library_name(self) -> str | None:
-        """The type-508 string; reads like the library display name, but
-        the semantics are not verified yet."""
-        return self.entry_values.get("library_name")
+        """Строка типа 508; читается как отображаемое имя библиотеки, но
+        семантика пока не верифицирована."""
+        for el in self.inner_sections:
+            if el.type == 508:
+                return el.value
+        return None
 
     @property
     def dump(self) -> bytes:
-        """Serialize the block, patching known header fields.
+        """Сериализовать блок, патча известные поля шапки.
 
-        Unknown bytes, the reserved header region and the entry bytes are
-        copied from ``self.raw``; every field parsed in ``__init__`` is
-        re-packed little-endian from its current attribute value, so header
-        edits are reflected on write. Entries are never rebuilt — editing
-        them would change the section size and the msdh total_len.
+        Неизученные байты и резерв шапки копируются из ``self.raw``, поля
+        заголовка перепаковываются little-endian из текущих значений
+        атрибутов; записи сериализуются через ``MHOH.dump`` (их байты не
+        пересобираются — правка изменила бы размер секции и ``total_len``
+        у msdh). Хвост после последней записи в дамп не попадает.
         """
-        out = bytearray(self.raw)
-        out[self.OFF_MAGIC:self.OFF_MAGIC + 4] = self.MAGIC
-        struct.pack_into("<I", out, self.OFF_HEADER_LEN, self.header_len)
-        struct.pack_into("<I", out, self.OFF_CHILD_COUNT, self.child_count)
-        struct.pack_into("<I", out, self.OFF_UNKNOWN_0C, self.unknown_0C)
-        return bytes(out)
+        head = bytearray(self.raw[:self.header_len])
+        head[self.OFF_MAGIC:self.OFF_MAGIC + 4] = self.MAGIC
+        struct.pack_into("<I", head, self.OFF_HEADER_LEN, self.header_len)
+        struct.pack_into("<I", head, self.OFF_CHILD_COUNT, self.child_count)
+        struct.pack_into("<I", head, self.OFF_UNKNOWN_0C, self.unknown_0C)
+        return bytes(head) + b"".join(el.dump for el in self.inner_sections)
 
     def __repr__(self):
         return (
             "MHGH("
             f"header_len=0x{self.header_len:X}, "
             f"children={self.child_count}, "
-            f"entries={len(self.entries)}, "
+            f"entries={len(self.inner_sections)}, "
             f"media_folder={self.media_folder!r}"
             ")"
         )

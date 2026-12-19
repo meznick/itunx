@@ -31,6 +31,7 @@ from app import (
 )
 from app.parser import ITLHeader, ITL
 from app.sections.mfdh import MFDH
+from app.sections.mhgh import MHGH
 from app.sections.mhoh import MHOH
 from app.sections.miah import MIAH
 from app.sections.mith import MITH
@@ -330,6 +331,24 @@ class MSDHTests(unittest.TestCase):
         self.assertEqual(sec.inner_sections[0].inner_sections[0].strings["album"], "Album")
         sec.verify()
 
+    def test_verify_catches_mlah_payload_not_covering_section(self):
+        records = make_miah(
+            fields={0x0C: ("<I", 1), 0x10: ("<I", 7), 0x28: ("<B", 60)},
+            mhohs=make_mhoh(300, "Album"),
+        )
+        payload = make_mlah_payload(records) + b"\x00" * 16
+        sec = MSDH(make_msdh(9, payload), 0)
+
+        with self.assertRaises(ValueError):
+            sec.verify()
+
+    def test_verify_catches_mhgh_garbage_after_entries(self):
+        payload = b"mhgh" + struct.pack("<III", 16, 0, 0) + b"\x00" * 16
+        sec = MSDH(make_msdh(12, payload), 0)
+
+        with self.assertRaises(ValueError):
+            sec.verify()
+
 
 class MHOHTests(unittest.TestCase):
     def test_decodes_utf8_text_element(self):
@@ -570,7 +589,6 @@ class MLAHTests(unittest.TestCase):
         self.assertEqual(block.inner_sections[0].album_id, 1)
         self.assertEqual(block.inner_sections[1].album_id, 2)
         self.assertEqual(block.inner_sections[1].strings["album"], "Album 2")
-        self.assertEqual(block.records_end, len(block.raw))
 
     def test_verify_passes_on_well_formed_block(self):
         MLAH(self.make_payload(2)).verify()
@@ -581,12 +599,6 @@ class MLAHTests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             MLAH(bytes(bad)).verify()
-
-    def test_verify_catches_records_not_covering_payload(self):
-        payload = self.make_payload(1) + b"\x00" * 16
-
-        with self.assertRaises(ValueError):
-            MLAH(payload).verify()
 
     def test_payload_roundtrips_and_reflects_edits(self):
         payload = self.make_payload(2)
@@ -609,6 +621,40 @@ class MLAHTests(unittest.TestCase):
     def test_rejects_short_block(self):
         with self.assertRaises(ValueError):
             MLAH(b"mlah" + b"\x00" * 4)
+
+
+class MHGHTests(unittest.TestCase):
+    def make_payload(self) -> bytes:
+        media = r"\\host\share\iTunes".encode("utf-16-le")
+        entry_511 = (
+            b"mhoh" + struct.pack("<III", 0x18, 0x18 + len(media), 511)
+            + b"\x00" * 8 + media
+        )
+        entries = make_mhoh(508, "My Library", header_len=0x18) + entry_511
+        return b"mhgh" + struct.pack("<III", 16, 2, 0) + entries
+
+    def test_parses_entries_and_decodes_strings(self):
+        block = MHGH(self.make_payload())
+
+        self.assertEqual(block.child_count, 2)
+        self.assertEqual(len(block.inner_sections), 2)
+        self.assertEqual(block.library_name, "My Library")
+        self.assertEqual(block.media_folder, r"\\host\share\iTunes")
+        block.verify()
+
+    def test_verify_catches_child_count_mismatch(self):
+        bad = bytearray(self.make_payload())
+        struct.pack_into("<I", bad, 8, 3)
+
+        with self.assertRaises(ValueError):
+            MHGH(bytes(bad)).verify()
+
+    def test_dump_roundtrips_and_drops_trailing_garbage(self):
+        payload = self.make_payload()
+        block = MHGH(payload)
+
+        self.assertEqual(block.dump, payload)
+        self.assertEqual(MHGH(payload + b"\x00" * 8).dump, payload)
 
 
 class ITLHeaderTests(unittest.TestCase):
@@ -863,7 +909,7 @@ class LiveLibraryTests(unittest.TestCase):
             mhgh.header_len, struct.unpack_from("<I", sec.inner_sections[0].raw, 4)[0]
         )
         self.assertEqual(mhgh.child_count, 5)
-        self.assertEqual(len(mhgh.entries), mhgh.child_count)
+        self.assertEqual(len(mhgh.inner_sections), mhgh.child_count)
         self.assertEqual(mhgh.media_folder, r"\\10.0.2.4\qemu\iTunes")
         self.assertTrue(mhgh.library_name)
 
@@ -897,7 +943,6 @@ class LiveLibraryTests(unittest.TestCase):
         self.assertIsInstance(mlah, MLAH)
         self.assertEqual(len(mlah.inner_sections), mlah.item_count)
         self.assertEqual(mlah.item_count, self.lib.header.album_count)
-        self.assertEqual(mlah.records_end, len(mlah.raw))
         for rec in mlah.inner_sections:
             self.assertEqual(rec.child_count, len(rec.inner_sections))
             self.assertLessEqual(rec.rating, 100)

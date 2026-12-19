@@ -4,19 +4,22 @@ import abc
 
 
 class BaseSection(abc.ABC):
-    """Base class for the .itl block classes (msdh, mfdh, mhgh, mith, mhoh).
+    """Базовый класс заголовков (секций) .itl
+    (msdh, mfdh, mhgh, mlah, miah, mith, mhoh).
 
-    Subclasses parse their own byte range in ``__init__`` and must
-    implement ``verify``. The split between the two:
+    Подклассы разбирают свой байтовый диапазон в ``__init__`` и обязаны
+    реализовать ``verify``. Разделение ответственности:
 
-    - ``__init__`` keeps the structural preconditions the parser itself
-      depends on (magic check, header bounds, walking by total_len) —
-      a corrupt file must fail there, with the parsing context, not
-      somewhere random later.
-    - ``verify`` covers the deferred invariants: serialized size versus
-      the stored lengths, cross-checks against the envelope header,
-      coverage of child elements. It is a post-parse stage and may take
-      extra context (the envelope, the body length) per subclass.
+    - ``__init__`` держит структурные прекондишены, на которых стоит сам
+      парсер (проверка magic, границы секции и тд) — битый
+      файл падает сразу, с контекстом разбора, а не где-то позже.
+    - ``verify`` проверяет только собственные поля, а
+      вложенные секции лишь запускает (``verify_inner``), не перепроверяя
+      их внутренности. Размер вложенных секций считается только у классов
+      с собственным полем полной длины (total_len: msdh, mith, miah,
+      mhoh) — там границы кадра заданы самим классом. Это пост-шаг
+      разбора; подклассы могут принимать дополнительный контекст
+      (заголовок itl header, длину тела).
     """
 
     def __init__(self):
@@ -52,13 +55,18 @@ class BaseSection(abc.ABC):
 
     @abc.abstractmethod
     def verify(self, *args, **kwargs) -> None:
-        """Check the object's invariants; raise ``ValueError`` on the
-        first broken one.
+        """Проверить собственные инварианты объекта; бросает ``ValueError``
+        на первом нарушенном.
 
-        Side-effect-free and callable any time after construction — right
-        after parsing, before dumping, or standalone to check integrity.
-        Subclasses extend the signature with the context they need
-        (e.g. the ``ITLHeader`` for envelope cross-checks), hence the
-        catch-all parameters.
+        Без побочных эффектов, вызывается в любой момент после
+        конструирования — сразу после разбора, перед дампом или отдельно.
+        Подклассы расширяют сигнатуру контекстом, который им нужен
+        (например, ``ITLHeader`` для кросс-чека конверта), отсюда
+        catch-all параметры.
         """
         ...
+
+    def verify_inner(self, *args, **kwargs) -> None:
+        """Запустить ``verify()`` всех вложенных секций с контекстом."""
+        for sec in self.inner_sections:
+            sec.verify(*args, **kwargs)

@@ -64,15 +64,12 @@ class MITH(BaseSection):
         self.values = {**self.fields, **self.strings}
 
     def verify(self) -> None:
-        """
-        Check the record's self-consistency.
+        """Проверить собственные инварианты записи.
 
-        The frame lengths must agree, every fixed-header field must fit,
-        the mhoh chain must cover the record exactly, and each element
-        must stay inside the record — MHOH's own parse only checks against
-        the whole body, so a chain that bleeds into the next track is only
-        caught here. Cascades into every element's ``verify``. Raises
-        ``ValueError`` on the first mismatch.
+        Длины кадра согласованы, поля фиксированной шапки помещаются в неё,
+        цепочка mhoh покрывает запись ровно до конца (у mith есть total_len,
+        поэтому это его собственный инвариант кадра). Каскад в
+        ``MHOH.verify``. Raises ``ValueError`` на первом расхождении.
         """
         if not 16 <= self.header_len <= self.total_len:
             raise ValueError(
@@ -96,14 +93,7 @@ class MITH(BaseSection):
                 f"mith at 0x{self.offset:X}: mhoh chain ends at "
                 f"0x{self.section_end:X}, record ends at 0x{self.end:X}"
             )
-        for el in self.inner_sections:
-            if el.end > self.end:
-                raise ValueError(
-                    f"mith at 0x{self.offset:X}: mhoh type {el.type} at "
-                    f"0x{el.offset:X} runs to 0x{el.end:X}, past the record "
-                    f"end 0x{self.end:X}"
-                )
-            el.verify()
+        self.verify_inner()
 
     def field_range(self, name: str) -> tuple[int, int] | None:
         """Absolute ``(offset, length)`` of a scalar field or text element."""

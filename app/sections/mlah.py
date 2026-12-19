@@ -48,36 +48,22 @@ class MLAH(BaseSection):
             if el.total_len <= 0:
                 break
             off += el.total_len
-        # Смещение, где остановился обход; verify() проверяет, что записи
-        # покрывают payload ровно (без хвоста и без ранней остановки).
-        self.records_end = off
 
     def verify(self) -> None:
-        """Проверить внутренние инварианты блока.
+        """Проверить собственные инварианты блока.
 
-        Сериализованный payload не меняет размер, число записей из шапки
-        @+8 равно числу пройденных записей (в живой библиотеке 629 = 629,
-        как и ``album_count`` конверта), записи покрывают payload ровно;
-        каскад в ``MIAH.verify``. Raises ``ValueError`` на первом
-        расхождении.
+        Число записей из шапки @+8 равно числу пройденных записей (в живой
+        библиотеке 629 = 629, как и ``album_count`` конверта); каскад в
+        ``MIAH.verify``. Покрытие payload проверяет ``MSDH.verify`` по
+        ``total_len`` (у mlah нет собственного поля полной длины). Raises
+        ``ValueError`` на первом расхождении.
         """
-        if len(self.dump) != len(self.raw):
-            raise ValueError(
-                f"mlah payload serialized to {len(self.dump)} != "
-                f"{len(self.raw)}"
-            )
         if self.item_count != len(self.inner_sections):
             raise ValueError(
                 f"mlah item count {self.item_count} != "
                 f"{len(self.inner_sections)} walked records"
             )
-        if self.records_end != len(self.raw):
-            raise ValueError(
-                f"mlah records end at 0x{self.records_end:X}, "
-                f"payload ends at 0x{len(self.raw):X}"
-            )
-        for rec in self.inner_sections:
-            rec.verify()
+        self.verify_inner()
 
     @property
     def dump(self) -> bytes:
