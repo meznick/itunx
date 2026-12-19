@@ -1,588 +1,98 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="icon" href="data:,">
-<title>ITL Explorer</title>
-<style>
-:root{
-  color-scheme:dark;--bg:#111113;--panel:#1c1c1e;--panel2:#242426;--panel3:#2c2c2e;
-  --line:#38383a;--muted:#98989d;--text:#f5f5f7;--blue:#fa2d48;--teal:#ff6b78;
-  --purple:#e94b70;--orange:#f0a36b;--green:#30d158;--shadow:0 18px 50px #0007;
-}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 15% 0%,#292124 0,transparent 34%),radial-gradient(ellipse at 95% 15%,#21191c 0,transparent 30%),var(--bg);color:var(--text);font:14px/1.45 Inter,ui-sans-serif,system-ui,-apple-system,Segoe UI,sans-serif}
-button{font:inherit;color:inherit;cursor:pointer} .app{max-width:1600px;margin:auto;padding:24px}
-.topbar,.panel,.card{background:linear-gradient(145deg,#202022,#19191b);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow)}
-.topbar{display:flex;align-items:center;justify-content:space-between;padding:18px 22px;margin-bottom:16px;gap:16px}
-.brand{display:flex;align-items:center;gap:14px}.logo{width:48px;height:48px;border-radius:14px;background:linear-gradient(145deg,#ff6477,#e51e43);display:grid;place-items:center;font-size:25px;box-shadow:0 8px 24px #fa2d4840}
-h1,h2,h3,p{margin:0}h1{font-size:23px;letter-spacing:-.5px}h2{font-size:17px}h3{font-size:14px}.sub,.muted{color:var(--muted)}.sub{font-size:13px;margin-top:3px}
-.filemeta{display:flex;align-items:center;gap:18px}.status{background:#173524;color:#30d158;border:1px solid #285b37;border-radius:99px;padding:6px 12px;font-weight:650;font-size:12px}
-.status.error{background:#35201d;color:#ff7b6b;border-color:#5b3728}
-.file-name{font-weight:650}.file-size{color:var(--muted);font-size:12px}
-.workspace{display:grid;grid-template-columns:minmax(330px,.82fr) minmax(560px,1.35fr);gap:16px;align-items:start}.screen{display:block;min-width:0}.overview-grid{display:grid;grid-template-columns:1fr;gap:0}
-.card{padding:18px;margin-bottom:16px}.card-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:15px;gap:10px}.card-head p{font-size:12px;color:var(--muted);margin-top:3px}
-.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.stat{background:linear-gradient(145deg,#2b2b2e,#242426);border:1px solid #3a3a3d;border-radius:13px;padding:16px;min-height:112px}
-.stat-icon{font-size:22px;color:var(--blue)}.stat strong{display:block;font-size:25px;margin-top:8px;letter-spacing:-.5px}.stat span{color:var(--muted);font-size:12px}
-.distribution{display:flex;align-items:center;gap:24px}.donut{width:166px;height:166px;border-radius:50%;display:grid;place-items:center;flex:none}
-.donut-center{width:108px;height:108px;border-radius:50%;background:#202022;display:grid;place-content:center;text-align:center;font-weight:700;line-height:1.5;font-size:16px}
-.donut-center span{font-weight:400;font-size:12px;color:var(--muted)}
-.legend{flex:1;display:grid;gap:10px}.legend-row{display:grid;grid-template-columns:12px 1fr auto auto;gap:9px;align-items:center}.dot{width:10px;height:10px;border-radius:50%;display:inline-block}.legend-row small{color:var(--muted)}
-.file-rows{display:grid;gap:7px}.file-row{display:grid;grid-template-columns:1fr 1.2fr .7fr .5fr 18px;align-items:center;gap:10px;background:#29292c;border:1px solid #3a3a3d;padding:11px 12px;border-radius:10px}
-.file-row button{border:0;background:none;text-align:left;display:flex;gap:10px;align-items:center;font-weight:650}.file-row small{color:var(--muted)}
-.binary-top{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:15px}
-.map-note{font-size:11px;color:var(--muted);margin-top:8px}
-.tree-inspector{display:grid;grid-template-columns:1fr 1fr;gap:12px;height:min(70vh,720px);min-height:430px}.tree,.inspector{background:#171719;border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;min-height:0;min-width:0}
-.tree-head,.inspector-head{flex:none;padding:13px 15px;border-bottom:1px solid var(--line);font-weight:650;display:flex;justify-content:space-between;align-items:center}
-.inspector-head{gap:6px 12px;flex-wrap:wrap}.inspector-head #inspector-title{flex:1 1 auto;min-width:0}
-.inspector-head-right{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-left:auto}
-.inspector-meta{display:flex;align-items:center;gap:6px;min-width:0;color:var(--muted);font-weight:400;font-size:11px;white-space:nowrap}
-.inspector-meta span+span:before{content:"·";color:#66666b;margin-right:6px}
-.tree-content{padding:10px;flex:1 1 auto;min-height:0;overflow:auto}.tree-node{width:100%;border:0;background:transparent;display:flex;align-items:center;gap:8px;text-align:left;padding:8px 9px;border-radius:8px;color:#e3eaff}
-.tree-node:hover{background:#29292c}.tree-node.selected{background:#48252d;box-shadow:inset 3px 0 #fa2d48}
-.tree-empty{padding:6px 9px;color:var(--muted);font-size:12px}
-.tree-node .caret{width:13px;color:#9daaca}.tree-node .node-icon{color:#ff8795}.tree-node .node-size{margin-left:auto;color:var(--muted);font-size:11px;white-space:nowrap}
-.children{padding-left:22px}.children.collapsed{display:none}
-.inspector-body{padding:16px;flex:1 1 auto;min-height:0;overflow:auto}.tag{font-size:11px;color:#ffb6c0;background:#48252d;border:1px solid #71313e;padding:4px 8px;border-radius:99px}
-.field-list{padding-left:18px;color:#d5def2}.field-list li{padding:3px 0}
-.field-list li.field-link{cursor:pointer;color:#9fc4ff}.field-list li.field-link:hover{color:#fff}
-.field-list li.field-link:before{content:"▸ ";color:#ff8b99}
-.field-list li.field-link.active{color:#fff;background:#48252d;box-shadow:inset 3px 0 #fa2d48;border-radius:6px}
-.hex-card{background:#171719;border:1px solid var(--line);border-radius:14px;margin-top:14px;overflow:hidden}.hex-head{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:13px 16px;border-bottom:1px solid var(--line)}
-.hex{padding:12px 16px;font:12px/1.9 ui-monospace,SFMono-Regular,Consolas,monospace;overflow:auto;white-space:pre;color:#c7d2e8;max-height:340px;position:relative}.hex .offset{color:#8997b2}.hex .hot{color:#ff9ba7;background:#512832;padding:2px 0;border-radius:3px}.hex .ascii{color:#9aa8c2}
-.pill{border:1px solid var(--line);border-radius:99px;padding:4px 8px;color:var(--muted);font-size:11px}
-@media(min-width:1181px){.app{height:100vh;display:flex;flex-direction:column;overflow:hidden}.topbar{flex:none}main{flex:1 1 auto;min-height:0}.workspace{height:100%;align-items:stretch}.overview-pane{min-height:0;overflow-y:auto}.binary-pane{display:flex;flex-direction:column;min-height:0;overflow-y:auto}.binary-pane>.binary-top,.hex-card{flex:none}.hex-card{margin-top:12px}.tree-inspector{height:auto;min-height:180px;flex:1 1 auto}.hex{max-height:clamp(140px,22vh,340px)}}
-@media(max-width:1180px){.workspace{grid-template-columns:1fr}.overview-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.tree-inspector{grid-template-columns:1fr 1fr}}
-@media(max-width:700px){.app{padding:12px}.workspace{grid-template-columns:minmax(0,1fr)}.overview-grid{grid-template-columns:1fr}.topbar{align-items:flex-start;flex-direction:column}.stats{grid-template-columns:repeat(2,1fr)}.tree-inspector{grid-template-columns:1fr}.file-row{grid-template-columns:1fr auto}.file-row .hide-mobile{display:none}.distribution{align-items:flex-start;flex-direction:column}}
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>ITL Explorer</title>
+  <script>
+    // Apply the palette before loading CSS to avoid a flash on reload.
+    const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+    let preference;
+    try { preference = localStorage.getItem("itl.theme"); } catch {}
+    function applyTheme() {
+      const dark = preference ? preference === "dark" : systemTheme.matches;
+      document.documentElement.dataset.theme = dark ? "dark" : "light";
+      const toggle = document.getElementById("theme-toggle");
+      if (toggle) {
+        toggle.setAttribute("aria-checked", String(dark));
+        toggle.title = dark ? "Switch to light theme" : "Switch to dark theme";
+      }
+    }
+    applyTheme();
+    systemTheme.addEventListener("change", applyTheme);
+    document.addEventListener("DOMContentLoaded", () => {
+      applyTheme();
+      document.getElementById("theme-toggle").onclick = () => {
+        preference = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+        applyTheme();
+        try { localStorage.setItem("itl.theme", preference); } catch {}
+      };
+    });
+  </script>
+  <link rel="stylesheet" href="/app/static/explorer.css">
+  <script type="module" src="/app/static/explorer.js"></script>
 </head>
 <body>
-<div class="app">
-  <header class="topbar">
-    <div class="brand"><div class="logo">♫</div><div><h1>ITL Explorer</h1><p class="sub">Explore your iTunes Library.itl file</p></div></div>
-    <div class="filemeta"><span class="status" id="status">● Loading</span><div><div class="file-name" id="file-name">iTunes Library.itl</div><div class="file-size" id="file-size">reading…</div></div></div>
-  </header>
-<main>
-    <div class="workspace">
-    <section id="overview" class="screen overview-pane">
-      <div class="overview-grid">
-        <div>
-          <article class="card">
-            <div class="card-head"><div><h2>Library Overview</h2><p>General information about your iTunes library</p></div><span class="pill">SUMMARY</span></div>
-            <div class="stats">
-              <div class="stat"><div class="stat-icon">♫</div><strong id="st-tracks">–</strong><span>Tracks</span></div>
-              <div class="stat"><div class="stat-icon">☷</div><strong id="st-playlists">–</strong><span>Playlists</span></div>
-              <div class="stat"><div class="stat-icon">◉</div><strong id="st-albums">–</strong><span>Album groups</span></div>
-              <div class="stat"><div class="stat-icon">▤</div><strong id="st-sections">–</strong><span>Sections</span></div>
-            </div>
-          </article>
-          <article class="card">
-            <div class="card-head"><div><h2>Library Structure</h2><p>Distribution of logical sections (decrypted sizes)</p></div></div>
-            <div class="distribution">
-              <div class="donut" id="donut"><div class="donut-center" id="donut-center"></div></div>
-              <div class="legend" id="legend"></div>
-            </div>
-          </article>
+  <main>
+    <section id="overview">
+      <header>
+        <div class="wrap bar">
+          <h1><span class="logo" aria-hidden="true">♫</span> ITL Explorer</h1>
+          <div id="file-meta" role="status">Reading library…</div>
+          <a href="#structure">File Structure ↓</a>
+          <button id="theme-toggle" type="button" role="switch" aria-label="Dark theme" aria-checked="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/>
+            </svg>
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/>
+            </svg>
+          </button>
         </div>
-        <div>
-          <article class="card">
-            <div class="card-head"><div><h2>File Structure</h2><p>Top-level regions in the binary file</p></div></div>
-            <div class="file-rows" id="file-rows"></div>
-          </article>
+      </header>
+      <div id="overview-content" class="wrap" hidden>
+        <div class="heading">
+          <h2>Library Overview</h2>
+          <span id="updated"></span>
+        </div>
+        <dl class="stats panel" id="stats"></dl>
+        <div class="overview-grid">
+          <section class="panel popular">
+            <div class="heading"><h3>Most Played</h3><span>All time</span></div>
+            <ol id="ranking"></ol>
+          </section>
+          <section class="panel listening">
+            <h3>Listening Stats</h3>
+            <div class="listening-content">
+              <dl id="plays"></dl>
+              <h3>Track Ratings</h3>
+              <div id="ratings"></div>
+            </div>
+          </section>
         </div>
       </div>
     </section>
-
-    <section id="binary" class="screen binary-pane">
-      <div class="binary-top"><div><h2>Binary Structure</h2><p class="sub">Explore logical sections and their byte ranges</p></div></div>
-      <div class="tree-inspector">
-        <section class="tree">
-          <div class="tree-head"><span>Structure Tree</span></div>
-          <div class="tree-content" id="tree-content"></div>
-        </section>
-        <section class="inspector">
-          <div class="inspector-head"><span id="inspector-title">◈ &nbsp; Select a node</span><span class="inspector-head-right"><span class="inspector-meta"><span id="inspector-offset">–</span><span id="inspector-type">–</span></span><span class="tag" id="inspector-size">–</span></span></div>
-          <div class="inspector-body">
-            <h3>Contents</h3>
-            <p class="sub" id="detail-sub" style="margin:7px 0"></p>
-            <ul class="field-list" id="detail-fields"></ul>
+    <section id="structure" class="wrap" hidden>
+      <div class="heading"><h2>File Structure</h2><a href="#overview">Overview ↑</a></div>
+      <div class="panel workspace">
+        <aside>
+          <div class="search">
+            <input id="query" type="search" aria-label="Search tracks by title, artist or PID" placeholder="Search title, artist or PID…" autocomplete="off">
+            <div id="results" role="status"></div>
           </div>
+          <nav id="tree" aria-label="File structure"></nav>
+        </aside>
+        <section id="inspector" aria-label="Inspector">
+          <div id="selection" aria-live="polite"></div>
+          <div id="properties"></div>
+          <div class="hex-heading"><strong>Hex + ASCII</strong><span id="range"></span></div>
+          <pre id="hex" tabindex="0" aria-label="Hex dump"></pre>
         </section>
       </div>
-      <section class="hex-card">
-        <div class="hex-head"><div><b>Selected Range in File</b><div class="sub" id="hex-range">–</div></div><span class="pill">HEX + ASCII</span></div>
-        <div class="hex" id="hex-content"><div class="muted">select a node</div></div>
-        <div class="map-note" id="hex-note" style="padding:0 16px 12px"></div>
-      </section>
     </section>
-    </div>
   </main>
-</div>
-<script>
-const state={summary:null,sections:[],selected:null,nodes:{}};
-
-const CATS={
-  tracks:{label:"Tracks",color:"#fa2d48"},
-  playlists:{label:"Playlists",color:"#ff8290"},
-  metadata:{label:"Metadata",color:"#c94b65"},
-  other:{label:"Other",color:"#e6a06b"},
-  header:{label:"Header",color:"#66666b"}
-};
-const CAT_ORDER=["tracks","playlists","metadata","other","header"];
-
-const fmtBytes=n=>{
-  if(n===null||n===undefined)return "–";
-  if(n<1024)return n+" B";
-  if(n<1048576)return (n/1024).toFixed(1)+" KB";
-  if(n<1073741824)return (n/1048576).toFixed(1)+" MB";
-  return (n/1073741824).toFixed(2)+" GB";
-};
-const fmtPct=x=>{
-  if(!isFinite(x))return "–";
-  if(x<0.01)return x.toFixed(4)+"%";
-  if(x<1)return x.toFixed(3)+"%";
-  if(x<10)return x.toFixed(2)+"%";
-  return x.toFixed(1)+"%";
-};
-const fmtInt=n=>(n===null||n===undefined)?"–":Number(n).toLocaleString("en-US");
-const hex=(n,width=8)=>"0x"+Math.max(0,n).toString(16).toUpperCase().padStart(width,"0");
-const esc=s=>String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
-
-async function getJSON(url){
-  const r=await fetch(url);
-  if(!r.ok)throw new Error(url+" -> "+r.status);
-  return r.json();
-}
-
-function categorySizes(){
-  const sizes={header:state.summary.header.header_size,metadata:0,tracks:0,playlists:0,other:0};
-  for(const s of state.sections)sizes[s.category]=(sizes[s.category]||0)+s.size;
-  return sizes;
-}
-
-// Field entries in the inspector are clickable: selecting one highlights its
-// bytes inside the hex dump of the entity (header, section, track record).
-// The dump always starts at the entity start so the offset column is stable.
-const HEX_WINDOW=512;
-const HEX_WINDOW_MAX=8192;
-
-// One stable hex window per entity: the header dumps fully, a track dumps its
-// whole record, a section dumps its first record (where all clickable fields
-// live). File/body stay on a fixed slice. Field clicks never change the window.
-const hexWindowSize=(size)=>Math.min(HEX_WINDOW_MAX,Math.max(HEX_WINDOW,size||0));
-
-function fieldLabel(f){
-  if(f.source==="mith")return f.name+" · "+f.type+" @0x"+f.offset.toString(16).toUpperCase().padStart(2,"0");
-  return f.name+" · "+f.type+" (type "+f.mhoh_type+")";
-}
-
-function highlightContext(nodeId,rel,length){
-  if(rel===null||rel===undefined||!length)return null;
-  return {node:nodeId,rel:rel,length:length};
-}
-
-function fieldItem(sec,f){
-  const rel=f.first_offset===undefined?null:f.first_offset-sec.offset;
-  return {label:fieldLabel(f),context:highlightContext(sec.id,rel,f.first_length)};
-}
-
-function buildNodes(){
-  const nodes={};
-  const {file,header,body}=state.summary;
-  nodes.file={
-    id:"file",title:"ITL File",category:null,space:"file",start:0,length:file.size,
-    hexWindow:HEX_WINDOW,
-    sizeLabel:fmtBytes(file.size),offsetLabel:"0x00000000 (file)",type:"iTunes library file",
-    subtitle:"Envelope header + AES-128-ECB/zlib body",
-    contents:[
-      "File on disk: "+fmtBytes(file.size),
-      "Last modified: "+file.mtime,
-      "Envelope header: "+header.header_size+" bytes",
-      "Compressed body: "+fmtBytes(body.compressed_size),
-      "Decrypted body: "+fmtBytes(body.decrypted_size),
-      "iTunes "+header.itunes_version+" · library "+header.lib_version,
-      "Library persistent id: "+header.library_pid
-    ]
-  };
-  nodes.header={
-    id:"header",title:"Header",category:"header",space:"file",start:0,length:header.header_size,
-    hexWindow:header.header_size,
-    sizeLabel:fmtBytes(header.header_size),offsetLabel:"0x00000000 (file)",type:"ITL envelope header",
-    subtitle:"144-byte big-endian envelope header — click a field to highlight its bytes",
-    contents:header.fields.map(f=>({
-      label:f.label,
-      value:f.value,
-      context:highlightContext("header",f.offset,f.length)
-    }))
-  };
-  nodes.body={
-    id:"body",title:"Body",category:null,space:"file",start:header.header_size,length:body.compressed_size,
-    hexWindow:HEX_WINDOW,
-    sizeLabel:fmtBytes(body.compressed_size),offsetLabel:hex(header.header_size)+" (file)",
-    type:"AES-128-ECB + zlib body",
-    subtitle:"On disk the body is compressed; sections below address the decrypted body",
-    contents:[
-      "Compressed on disk: "+fmtBytes(body.compressed_size),
-      "Decrypted: "+fmtBytes(body.decrypted_size),
-      "Encrypted prefix: "+fmtBytes(body.crypt_len),
-      body.decrypted_size+" decrypted bytes in "+state.sections.length+" msdh sections"
-    ]
-  };
-  for(const sec of state.sections){
-    const countLine=sec.item_count!==null&&sec.item_count!==undefined
-      ? fmtInt(sec.item_count)+" "+(sec.count_label||"items") : null;
-    const msdhItems=["msdh wrapper — click a field to highlight its bytes:"]
-      .concat((sec.msdh_fields||[]).map(f=>({
-        label:(f.label||f.name)+" · "+f.type+" @+"+hex(f.offset,2),
-        value:f.value,
-        context:highlightContext(sec.id,f.first_offset-sec.offset,f.first_length)
-      })));
-    const fieldItems=sec.kind==="mlth"
-      ? ["Track fields — click to highlight the bytes:"].concat(sec.fields.map(f=>fieldItem(sec,f)))
-      : sec.kind==="mfdh"
-      ? ["mfdh block — click a field to highlight its bytes:"].concat(sec.fields.map(f=>({
-          label:(f.label||f.name)+" · "+f.type+" @+"+hex(f.offset,2),
-          value:f.value,
-          context:highlightContext(sec.id,f.first_offset-sec.offset,f.first_length)
-        })))
-      : [];
-    const recordWindow=hexWindowSize(
-      sec.first_record_end===null||sec.first_record_end===undefined?0:sec.first_record_end+32
-    );
-    nodes[sec.id]={
-      id:sec.id,title:sec.title,category:sec.category,space:"body",start:sec.offset,length:sec.size,
-      hexWindow:recordWindow,
-      sizeLabel:fmtBytes(sec.size),offsetLabel:hex(sec.offset)+" (body)",
-      type:sec.kind+" section · subtype "+sec.subtype+(sec.child_magic?" · child "+sec.child_magic:""),
-      subtitle:countLine||(sec.kind==="mfdh"?"Little-endian mirror of the envelope header + counters":""),
-      contents:(countLine?[countLine]:[]).concat(msdhItems,sec.contents,fieldItems)
-    };
-    if(sec.kind==="mlth"||sec.kind==="mlph"){
-      const rid=sec.id+"-records";
-      const isTrack=sec.kind==="mlth";
-      nodes[rid]={
-        id:rid,title:isTrack?"Track Records":"Playlist Records",category:sec.category,
-        space:"body",start:sec.first_item_offset!==null?sec.first_item_offset:sec.offset,
-        length:sec.record_header_len||sec.size,
-        hexWindow:recordWindow,
-        sizeLabel:fmtInt(sec.item_count)+(isTrack?" records":""),
-        offsetLabel:sec.first_item_offset!==null?hex(sec.first_item_offset)+" (body)":hex(sec.offset)+" (body)",
-        type:(isTrack?"mith":"miph")+" records",subtitle:countLine||"records",
-        contents:isTrack
-          ? ["One mith fixed header per track ("+(sec.record_header_len||"?")+" bytes)",
-             "Expand Track Records in the tree to list all tracks",
-             "Select a track to see its properties and bytes"]
-          : ["miph playlist records","Membership entries and smart-playlist criteria","miph layout not parsed yet"]
-      };
-    }
-  }
-  state.nodes=nodes;
-}
-
-function renderTopbar(){
-  const {file,header}=state.summary;
-  document.getElementById("file-name").textContent=file.name;
-  document.getElementById("file-size").textContent=fmtBytes(file.size)+" · "+header.counts.sections+" sections · iTunes "+header.itunes_version;
-  const status=document.getElementById("status");
-  status.textContent="● Loaded";
-  status.classList.remove("error");
-}
-
-function renderStats(){
-  const c=state.summary.header.counts;
-  document.getElementById("st-tracks").textContent=fmtInt(c.tracks);
-  document.getElementById("st-playlists").textContent=fmtInt(c.playlists);
-  document.getElementById("st-albums").textContent=fmtInt(c.albums);
-  document.getElementById("st-sections").textContent=fmtInt(c.sections);
-}
-
-function renderDonut(){
-  const sizes=categorySizes();
-  const total=Object.values(sizes).reduce((a,b)=>a+b,0)||1;
-  let acc=0;const stops=[];
-  for(const key of CAT_ORDER){
-    const pct=sizes[key]/total*100;
-    stops.push(CATS[key].color+" "+acc+"% "+(acc+pct)+"%");
-    acc+=pct;
-  }
-  document.getElementById("donut").style.background="conic-gradient("+stops.join(",")+")";
-  document.getElementById("donut-center").innerHTML="<strong>"+fmtBytes(total)+"</strong><span>decrypted</span>";
-  document.getElementById("legend").innerHTML=CAT_ORDER.map(key=>
-    '<div class="legend-row"><i class="dot" style="background:'+CATS[key].color+'"></i>'+
-    "<span>"+CATS[key].label+"</span><b>"+fmtPct(sizes[key]/total*100)+"</b>"+
-    "<small>"+fmtBytes(sizes[key])+"</small></div>"
-  ).join("");
-}
-
-function renderFileRows(){
-  const {file,header,body}=state.summary;
-  const rows=[
-    {id:"header",color:CATS.header.color,name:"Header",range:"0x000000 – "+hex(header.header_size-1,6),size:header.header_size},
-    {id:"body",color:CATS.tracks.color,name:"Body",range:hex(header.header_size,6)+" – EOF",size:body.compressed_size}
-  ];
-  document.getElementById("file-rows").innerHTML=rows.map(r=>
-    '<div class="file-row"><button data-jump="'+r.id+'">▸ <span style="color:'+r.color+'">▣</span> '+r.name+"</button>"+
-    '<small class="hide-mobile">'+r.range+"</small><small>"+fmtBytes(r.size)+"</small>"+
-    "<small>"+fmtPct(r.size/file.size*100)+"</small><span>›</span></div>"
-  ).join("");
-  document.querySelectorAll("[data-jump]").forEach(b=>b.addEventListener("click",()=>{
-    document.getElementById("binary").scrollIntoView({behavior:"smooth",block:"start"});
-    selectNode(b.dataset.jump);
-  }));
-}
-
-function iconFor(kind){
-  if(kind==="mlth")return "♫";
-  if(kind==="mlph")return "☷";
-  if(kind==="mlah"||kind==="mlih"||kind==="mhgh"||kind==="mfdh")return "▧";
-  return "•••";
-}
-
-function treeButton({id,icon,label,size,hasChildren=false,dot=false}){
-  const b=document.createElement("button");
-  b.className="tree-node";b.dataset.node=id;
-  const caret=document.createElement("span");
-  caret.className="caret";caret.textContent=hasChildren?"⌄":(dot?"·":" ");
-  b.appendChild(caret);
-  if(icon){const i=document.createElement("span");i.className="node-icon";i.textContent=icon;b.appendChild(i);}
-  b.appendChild(document.createTextNode(" "+label));
-  if(size){const s=document.createElement("span");s.className="node-size";s.textContent=size;b.appendChild(s);}
-  return b;
-}
-
-function renderTree(){
-  const root=document.getElementById("tree-content");
-  root.innerHTML="";
-  const fileBtn=treeButton({id:"file",icon:"▣",label:"ITL File",size:fmtBytes(state.summary.file.size),hasChildren:true});
-  const fileKids=document.createElement("div");fileKids.className="children";
-  fileKids.appendChild(treeButton({id:"header",icon:"▤",label:"Header",size:fmtBytes(state.summary.header.header_size)}));
-  const bodyBtn=treeButton({id:"body",icon:"▤",label:"Body",size:fmtBytes(state.summary.body.compressed_size),hasChildren:true});
-  const bodyKids=document.createElement("div");bodyKids.className="children";
-  for(const sec of state.sections){
-    const hasKids=sec.kind==="mlth"||sec.kind==="mlph";
-    const sizeText=sec.item_count!==null&&sec.item_count!==undefined
-      ?fmtInt(sec.item_count)+" "+(sec.count_label||"items"):fmtBytes(sec.size);
-    bodyKids.appendChild(treeButton({id:sec.id,icon:iconFor(sec.kind),label:sec.title,size:sizeText,hasChildren:hasKids}));
-    if(!hasKids)continue;
-    const kids=document.createElement("div");kids.className="children";
-    const rid=sec.id+"-records";
-    const isTrack=sec.kind==="mlth";
-    const recBtn=treeButton({id:rid,icon:"▤",label:isTrack?"Track Records":"Playlist Records",
-      size:fmtInt(sec.item_count)+(isTrack?" items":""),hasChildren:isTrack});
-    kids.appendChild(recBtn);
-    if(isTrack){
-      const tracksWrap=document.createElement("div");
-      tracksWrap.className="children collapsed";
-      tracksWrap.dataset.lazyTracks=sec.id;
-      recBtn.querySelector(".caret").textContent="›";
-      kids.appendChild(tracksWrap);
-    }
-    bodyKids.appendChild(kids);
-  }
-  fileKids.appendChild(bodyBtn);
-  fileKids.appendChild(bodyKids);
-  root.appendChild(fileBtn);
-  root.appendChild(fileKids);
-}
-
-function trackLabel(t){
-  return (t.index+1)+". "+(t.title||"untitled")+(t.artist?" — "+t.artist:"");
-}
-
-function trackNode(sid,sec,t){
-  const nodeId=sid+"-t-"+t.index;
-  return {
-    id:nodeId,title:t.title||("Track "+(t.index+1)),category:sec?sec.category:null,
-    space:"body",start:t.offset,length:t.size,sizeLabel:fmtBytes(t.size),
-    hexWindow:hexWindowSize(t.size),
-    offsetLabel:hex(t.offset)+" (body)",type:"mith track record",
-    subtitle:"Track #"+(t.index+1)+" · id "+t.id,
-    contents:t.fields.map(f=>({
-      label:f.label,
-      value:f.value,
-      context:highlightContext(nodeId,f.offset,f.length)
-    }))
-  };
-}
-
-async function loadTrackList(wrap){
-  const sid=wrap.dataset.lazyTracks;
-  if(!sid||wrap.dataset.loaded==="1")return;
-  wrap.dataset.loaded="1";
-  wrap.innerHTML='<div class="tree-empty">loading tracks…</div>';
-  try{
-    const data=await getJSON("/api/tracks?section="+encodeURIComponent(sid));
-    const sec=state.sections.find(s=>s.id===sid);
-    const frag=document.createDocumentFragment();
-    for(const t of data.tracks){
-      const nodeId=sid+"-t-"+t.index;
-      state.nodes[nodeId]=trackNode(sid,sec,t);
-      frag.appendChild(treeButton({id:nodeId,label:trackLabel(t),size:"#"+t.id,dot:true}));
-    }
-    wrap.innerHTML="";
-    wrap.appendChild(frag);
-  }catch(err){
-    wrap.innerHTML='<div class="tree-empty">failed to load tracks</div>';
-    console.error(err);
-  }
-}
-
-let ctxRegistry={};
-
-function renderInspector(node){
-  document.getElementById("inspector-title").textContent="◈  "+node.title;
-  document.getElementById("inspector-offset").textContent=node.offsetLabel;
-  document.getElementById("inspector-type").textContent=node.type;
-  document.getElementById("inspector-size").textContent=node.sizeLabel;
-  document.getElementById("detail-sub").textContent=node.subtitle||"";
-  ctxRegistry={};
-  let seq=0;
-  document.getElementById("detail-fields").innerHTML=(node.contents||[]).map(c=>{
-    if(typeof c==="string")return "<li>"+esc(c)+"</li>";
-    const text=esc(c.label)+(c.value!==undefined&&c.value!==null&&c.value!==""?": "+esc(c.value):"");
-    if(c.context){
-      const id="c"+(seq++);
-      ctxRegistry[id]={context:c.context,label:c.label};
-      return '<li class="field-link" data-ctx-id="'+id+'">'+text+"</li>";
-    }
-    return "<li>"+text+"</li>";
-  }).join("");
-}
-
-function renderHex(data,node,highlight){
-  const bytesHex=data.bytes?data.bytes.match(/../g)||[]:[];
-  const bytes=bytesHex.map(b=>parseInt(b,16));
-  const hlStart=highlight?highlight.start:0;
-  const hlEnd=highlight?highlight.start+highlight.length:0;
-  const isHot=idx=>highlight
-    ?(idx>=hlStart&&idx<hlEnd)
-    :(data.offset===0&&idx<4);
-  let html="";
-  for(let i=0;i<bytes.length;i+=16){
-    const slice=bytes.slice(i,i+16);
-    const parts=slice.map((b,j)=>{
-      const s=b.toString(16).padStart(2,"0");
-      return isHot(i+j)?'<span class="hot">'+s+"</span>":s;
-    }).join(" ");
-    const ascii=slice.map((b,j)=>{
-      const ch=b>=32&&b<127?esc(String.fromCharCode(b)):".";
-      return isHot(i+j)?'<span class="hot">'+ch+"</span>":ch;
-    }).join("");
-    html+='<div><span class="offset">'+hex(data.start+i)+"</span> &nbsp; "+parts+
-      ' &nbsp; <span class="ascii">|'+ascii+"|</span></div>";
-  }
-  const hexEl=document.getElementById("hex-content");
-  hexEl.innerHTML=html||'<div class="muted">no bytes</div>';
-  if(highlight&&bytes.length){
-    const row=hexEl.children[Math.floor(hlStart/16)];
-    if(row)hexEl.scrollTop=Math.max(0,row.offsetTop-hexEl.clientHeight/2+row.offsetHeight/2);
-  }else{
-    hexEl.scrollTop=0;
-  }
-  const spanStart=highlight?data.start+highlight.start:data.start;
-  const spanLen=highlight?highlight.length:data.length;
-  const end=spanLen>0?spanStart+spanLen-1:spanStart;
-  document.getElementById("hex-range").textContent=
-    (data.space==="file"?"file":"body")+" "+hex(spanStart)+" – "+hex(end)+" · "+node.title;
-  let note=(data.length===data.total
-    ?"Showing all "+fmtInt(data.total)+" bytes"
-    :"Showing "+fmtInt(data.length)+" of "+fmtInt(data.total)+" bytes")+" · "+
-    (data.space==="file"?"file offsets":"decrypted body offsets");
-  if(highlight)note+=" · highlighted: "+node.title+" ("+fmtInt(highlight.length)+" B)";
-  document.getElementById("hex-note").textContent=note;
-}
-
-let hexCache={};
-let hexSeq=0;
-
-async function fetchHex(node){
-  const isField=!!node.hexContext;
-  const nodeId=isField?node.hexContext.node:node.id;
-  const info=state.nodes[nodeId];
-  const window=info&&info.hexWindow?info.hexWindow:HEX_WINDOW;
-  const ticket=++hexSeq;
-  try{
-    let data=hexCache[nodeId];
-    if(!data){
-      data=await getJSON("/api/hex?node="+encodeURIComponent(nodeId)+"&offset=0&length="+window);
-      hexCache[nodeId]=data;
-    }
-    if(ticket!==hexSeq)return;
-    let highlight=null;
-    if(isField){
-      const ctx=node.hexContext;
-      const start=Math.min(ctx.rel,data.length);
-      highlight={start:start,length:Math.max(0,Math.min(ctx.length,data.length-start))};
-    }
-    renderHex(data,isField?node:info,highlight);
-  }catch(err){
-    document.getElementById("hex-content").innerHTML='<div class="muted">hex view unavailable</div>';
-    console.error(err);
-  }
-}
-
-async function selectNode(id){
-  const node=state.nodes[id];
-  if(!node)return;
-  state.selected=id;
-  document.querySelectorAll(".tree-node").forEach(n=>n.classList.toggle("selected",n.dataset.node===id));
-  document.querySelectorAll(".field-link").forEach(x=>x.classList.remove("active"));
-  renderInspector(node);
-  fetchHex(node);
-}
-
-function wireContents(){
-  document.getElementById("detail-fields").addEventListener("click",ev=>{
-    const li=ev.target.closest(".field-link");
-    if(!li)return;
-    const entry=ctxRegistry[li.dataset.ctxId];
-    if(!entry)return;
-    document.querySelectorAll(".field-link").forEach(x=>x.classList.toggle("active",x===li));
-    fetchHex({title:entry.label,hexContext:entry.context});
-  });
-}
-
-function wireTree(){
-  const root=document.getElementById("tree-content");
-  root.addEventListener("click",ev=>{
-    const btn=ev.target.closest(".tree-node");
-    if(!btn)return;
-    selectNode(btn.dataset.node);
-    const caret=btn.querySelector(".caret");
-    const next=btn.nextElementSibling;
-    if(caret&&next&&next.classList.contains("children")){
-      const collapsed=next.classList.toggle("collapsed");
-      caret.textContent=collapsed?"›":"⌄";
-      if(!collapsed&&next.dataset.lazyTracks)loadTrackList(next);
-    }
-  });
-}
-
-async function boot(){
-  try{
-    const [summary,sectionData]=await Promise.all([getJSON("/api/summary"),getJSON("/api/sections")]);
-    state.summary=summary;
-    state.sections=sectionData.sections;
-    buildNodes();
-    renderTopbar();
-    renderStats();
-    renderDonut();
-    renderFileRows();
-    renderTree();
-    wireTree();
-    wireContents();
-    const first=state.sections.find(s=>s.kind==="mlth")||state.sections[0];
-    if(first)selectNode(first.id);
-  }catch(err){
-    const status=document.getElementById("status");
-    status.textContent="● Error";
-    status.classList.add("error");
-    document.getElementById("file-size").textContent=String(err.message||err);
-    console.error(err);
-  }
-}
-
-boot();
-</script>
+  <div id="notice" role="status"></div>
 </body>
 </html>

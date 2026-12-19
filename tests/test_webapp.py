@@ -11,6 +11,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -20,6 +21,54 @@ try:
     from fastapi.testclient import TestClient
 except ImportError:  # pragma: no cover - depends on the interpreter
     TestClient = None
+
+
+@unittest.skipUnless(TestClient, "fastapi is not installed")
+class StatisticsTest(unittest.TestCase):
+    def test_empty(self):
+        from main import library_statistics
+
+        stats = library_statistics([])
+        self.assertEqual(stats["total_plays"], 0)
+        self.assertEqual(stats["never_played"], 0)
+        self.assertEqual(sum(stats["ratings"].values()), 0)
+        self.assertEqual(stats["most_played"], [])
+
+    def test_main_list_only_and_nonstandard_ratings(self):
+        from main import library_statistics
+
+        items = [
+            SimpleNamespace(
+                fields={"artwork_key": i, "total_time_ms": 2000,
+                        "play_count": count, "rating": rating},
+                strings={"name": "Песня", "artist": "Исполнитель"},
+            )
+            for i, (count, rating) in enumerate([(0, 0), (3, 256), (3, 80), (5, 15)])
+        ]
+        stats = library_statistics([
+            SimpleNamespace(kind="mlth", subtype=13, items=items),
+            SimpleNamespace(kind="mlth", subtype=1, items=items),
+        ])
+        self.assertEqual(stats["duration_ms"], 8000)
+        self.assertEqual(stats["total_plays"], 11)
+        self.assertEqual(stats["never_played"], 1)
+        self.assertEqual(stats["ratings"]["other"], 2)
+        self.assertEqual(stats["ratings"]["0"], 1)
+        self.assertEqual(stats["ratings"]["80"], 1)
+        top = stats["most_played"]
+        self.assertEqual([t["index"] for t in top], [3, 1, 2])
+        self.assertEqual(top[0]["section"], "s1")
+        self.assertEqual(top[0]["pid"], "0000000000000003")
+        self.assertEqual(top[0]["title"], "Песня")
+
+    def test_no_plays_or_ratings(self):
+        from main import library_statistics
+
+        item = SimpleNamespace(fields={"total_time_ms": 10, "play_count": 0, "rating": 0})
+        stats = library_statistics([SimpleNamespace(kind="mlth", subtype=1, items=[item])])
+        self.assertEqual(stats["most_played"], [])
+        self.assertEqual(stats["ratings"]["0"], 1)
+        self.assertEqual(stats["never_played"], 1)
 
 
 @unittest.skipUnless(
@@ -45,6 +94,73 @@ class WebappEndpointsTest(unittest.TestCase):
             self.client.get("/api/sections").json()["sections"]
         ))
         self.assertGreater(data["body"]["logical_size"], data["file"]["size"])
+
+    def test_statistics_and_top_track_identity(self):
+        explorer = self.client.app.state.explorer
+        stats = self.client.get("/api/summary").json()["statistics"]
+        items = [item for s in explorer.itl.inner_sections
+                 if s.kind == "mlth" and s.subtype == 1 for item in s.items]
+        self.assertEqual(sum(stats["ratings"].values()), len(items))
+        self.assertEqual(stats["duration_ms"], sum(t.fields["total_time_ms"] for t in items))
+        plays = [t.fields["play_count"] for t in items]
+        self.assertEqual(stats["total_plays"], sum(plays))
+        self.assertEqual(stats["never_played"], plays.count(0))
+        self.assertEqual([t["plays"] for t in stats["most_played"]],
+                         sorted(filter(bool, plays), reverse=True)[:10])
+        for track in stats["most_played"]:
+            detail = self.client.get("/api/tracks/detail", params={
+                "section": track["section"], "index": track["index"]
+            }).json()
+            self.assertEqual(track["pid"], detail["pid"])
+            self.assertEqual(track["title"], detail["title"])
+
+    def test_compact_index_and_detail(self):
+        from app import MITH_BY_NAME
+
+        for section in self.client.get("/api/sections").json()["sections"]:
+            if section["kind"] != "mlth":
+                continue
+            sid = section["id"]
+            index = self.client.get("/api/tracks/index", params={"section": sid}).json()
+            self.assertEqual(index["count"], section["item_count"])
+            self.assertEqual(len(index["tracks"]), index["count"])
+            if not index["tracks"]:
+                continue
+            entry = index["tracks"][-1]
+            self.assertEqual(set(entry), {"pid", "index", "title", "artist"})
+            self.assertRegex(entry["pid"], r"^[A-F0-9]{16}$")
+            position = index["count"] - 1
+            detail = self.client.get("/api/tracks/detail", params={
+                "section": sid, "index": position
+            }).json()
+            self.assertEqual({k: detail[k] for k in entry}, entry)
+            self.assertTrue(detail["fields"])
+            pid = MITH_BY_NAME["artwork_key"]
+            raw = self.client.get("/api/hex", params={
+                "node": f"{sid}-t-{position}", "offset": pid.offset, "length": pid.width
+            }).json()
+            self.assertEqual(raw["start"], detail["offset"] + pid.offset)
+            self.assertEqual(bytes.fromhex(raw["bytes"])[::-1].hex().upper(), detail["pid"])
+
+    def test_track_endpoints_validate_section_and_index(self):
+        for endpoint in ("index", "detail"):
+            for sid in ("bad", "s999999", "s0"):
+                response = self.client.get("/api/tracks/" + endpoint,
+                                           params={"section": sid, "index": 0})
+                self.assertEqual(response.status_code, 404)
+        section = self._first_track_section()
+        for position, expected in ((-1, 422), (section["item_count"], 404)):
+            response = self.client.get("/api/tracks/detail", params={
+                "section": section["id"], "index": position
+            })
+            self.assertEqual(response.status_code, expected)
+
+    def test_hex_body_coordinates(self):
+        body = self.client.get("/api/summary").json()["body"]
+        data = self.client.get("/api/hex", params={"node": "body"}).json()
+        self.assertEqual(data["space"], "body")
+        self.assertEqual(data["start"], 0)
+        self.assertEqual(data["total"], body["decrypted_size"])
 
     def test_header_fields(self):
         header = self.client.get("/api/summary").json()["header"]
@@ -310,6 +426,13 @@ class WebappEndpointsTest(unittest.TestCase):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("ITL Explorer", response.text)
+        self.assertIn('role="switch" aria-label="Dark theme"', response.text)
+        self.assertIn('href="#overview"', response.text)
+        self.assertLess(response.text.index('id="overview"'), response.text.index("<header>"))
+        for asset in ("explorer.css", "explorer.js"):
+            path = "/app/static/" + asset
+            self.assertIn(path, response.text)
+            self.assertEqual(self.client.get(path).status_code, 200)
 
     def test_health(self):
         response = self.client.get("/health")

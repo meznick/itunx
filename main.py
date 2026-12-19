@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+from heapq import nlargest
 import re
 import struct
 import sys
@@ -47,7 +48,7 @@ STATIC_DIR = Path(__file__).resolve().parent / "app" / "static"
 HEX_DEFAULT = 512
 HEX_MAX = 8192
 
-# Logical category of a top-level section; drives the donut and file map.
+# Logical category of a top-level section exposed by /api/sections.
 CATEGORIES = {
     "mfdh": "metadata",
     "mhgh": "metadata",
@@ -435,6 +436,47 @@ CONTENT_RATING_BITS = {
 }
 
 
+def track_entry(position: int, item: MITH) -> dict:
+    return {
+        "index": position,
+        "pid": f"{item.fields['artwork_key']:016X}",
+        "title": item.strings.get("name", ""),
+        "artist": item.strings.get("artist", ""),
+    }
+
+
+def library_statistics(sections: list[MSDH]) -> dict:
+    """Only the main list contributes. Purchased records can repeat its PIDs."""
+    ratings = {str(score): 0 for score in range(0, 101, 20)}
+    ratings["other"] = 0
+    plays = unplayed = duration = 0
+    ranked = []
+    for index, sec in enumerate(sections):
+        if sec.kind != "mlth" or sec.subtype != 1:
+            continue
+        for position, item in enumerate(sec.items):
+            fields = item.fields
+            duration += fields["total_time_ms"]
+            count = fields["play_count"]
+            plays += count
+            if count:
+                ranked.append((count, index, position, item))
+            else:
+                unplayed += 1
+            score = str(fields["rating"])
+            ratings[score if score in ratings else "other"] += 1
+    return {
+        "duration_ms": duration,
+        "total_plays": plays,
+        "never_played": unplayed,
+        "ratings": ratings,
+        "most_played": [
+            {**track_entry(position, item), "section": f"s{index}", "plays": count}
+            for count, index, position, item in nlargest(10, ranked, key=lambda row: row[0])
+        ],
+    }
+
+
 class Explorer:
     """Parses one .itl file and serves structure-level views of it."""
 
@@ -445,6 +487,7 @@ class Explorer:
         self.header = self.itl.header
         self.body = self.itl.body
         self._section_payload = self._build_sections()
+        self.statistics = library_statistics(self.itl.inner_sections)
         self._tracks_cache: dict[int, list[dict]] = {}
 
     # -- parsing helpers -------------------------------------------------
@@ -543,41 +586,31 @@ class Explorer:
             "unknown": True,
         }
 
-    # -- tracks (parsed lazily, on the first /api/tracks request) ---------
+    # -- track properties ------------------------------------------------
+
+    def track_detail(self, position: int, item: MITH) -> dict:
+        unknown = [
+            (kind, offset - item.offset, length)
+            for kind, offset, length in item.unknown
+        ]
+        return {
+            **track_entry(position, item),
+            "offset": item.offset,
+            "size": item.total_len,
+            "id": item.fields["track_id"],
+            "track_number": item.fields.get("track_number", 0),
+            "fields": self._track_field_values(item, item.values, unknown),
+        }
 
     def tracks(self, index: int) -> list[dict]:
-        cached = self._tracks_cache.get(index)
-        if cached is not None:
-            return cached
-
         sec = self.itl.inner_sections[index]
         if sec.kind != "mlth":
             raise KeyError(f"section s{index} is not a track list")
-
-        tracks = []
-        for position, item in enumerate(sec.items):
-            fields = item.values
-            # Payload ranges of mhoh elements that do not follow the
-            # verified text layout, relative to the record start.
-            unknown = [
-                (mhoh_type, offset - item.offset, length)
-                for mhoh_type, offset, length in item.unknown
+        if index not in self._tracks_cache:
+            self._tracks_cache[index] = [
+                self.track_detail(i, item) for i, item in enumerate(sec.items)
             ]
-            tracks.append(
-                {
-                    "index": position,
-                    "offset": item.offset,
-                    "size": item.total_len,
-                    "id": fields["track_id"],
-                    "title": fields.get("name", ""),
-                    "artist": fields.get("artist", ""),
-                    "track_number": fields.get("track_number", 0),
-                    "fields": self._track_field_values(item, fields, unknown),
-                }
-            )
-
-        self._tracks_cache[index] = tracks
-        return tracks
+        return self._tracks_cache[index]
 
     def _track_field_values(
         self,
@@ -721,6 +754,7 @@ class Explorer:
         h = self.header
         mtime = dt.datetime.fromtimestamp(self.path.stat().st_mtime)
         return {
+            "statistics": self.statistics,
             "file": {
                 "name": self.path.name,
                 "path": str(self.path),
@@ -772,12 +806,13 @@ class Explorer:
         track_match = re.fullmatch(r"s(\d+)-t-(\d+)", node)
         if track_match:
             index, position = int(track_match.group(1)), int(track_match.group(2))
-            try:
-                track = self.tracks(index)[position]
-            except (KeyError, IndexError):
+            if index >= len(self.itl.inner_sections):
                 raise KeyError(node)
             sec = self.itl.inner_sections[index]
-            return "body", track["offset"], track["size"], sec
+            if sec.kind != "mlth" or position >= len(sec.items):
+                raise KeyError(node)
+            track = sec.items[position]
+            return "body", track.offset, track.total_len, sec
 
         match = re.fullmatch(r"s(\d+)(?:-(records|f-(.+)))?", node)
         if not match:
@@ -866,19 +901,33 @@ def create_app(itl_path: str | Path = DEFAULT_ITL) -> FastAPI:
     def api_sections(request: Request) -> dict:
         return {"sections": request.app.state.explorer.sections()}
 
-    @app.get("/api/tracks")
-    def api_tracks(request: Request, section: str = Query("s0")) -> dict:
-        explorer = request.app.state.explorer
+    def track_section(section: str) -> int:
         match = re.fullmatch(r"s(\d+)", section)
-        if not match or int(match.group(1)) >= len(explorer.itl.inner_sections):
+        if not match or int(match[1]) >= len(explorer.itl.inner_sections):
             raise HTTPException(status_code=404, detail=f"unknown section: {section}")
-        try:
-            tracks = explorer.tracks(int(match.group(1)))
-        except KeyError as exc:
-            raise HTTPException(
-                status_code=404, detail=f"not a track section: {section}"
-            ) from exc
+        index = int(match[1])
+        if explorer.itl.inner_sections[index].kind != "mlth":
+            raise HTTPException(status_code=404, detail=f"not a track section: {section}")
+        return index
+
+    @app.get("/api/tracks")
+    def api_tracks(section: str = Query("s0")) -> dict:
+        tracks = explorer.tracks(track_section(section))
         return {"section": section, "count": len(tracks), "tracks": tracks}
+
+    @app.get("/api/tracks/index")
+    def api_track_index(section: str) -> dict:
+        items = explorer.itl.inner_sections[track_section(section)].items
+        return {"section": section, "count": len(items), "tracks": [
+            track_entry(i, item) for i, item in enumerate(items)
+        ]}
+
+    @app.get("/api/tracks/detail")
+    def api_track_detail(section: str, index: int = Query(ge=0)) -> dict:
+        items = explorer.itl.inner_sections[track_section(section)].items
+        if index >= len(items):
+            raise HTTPException(status_code=404, detail="unknown track")
+        return explorer.track_detail(index, items[index])
 
     @app.get("/api/hex")
     def api_hex(

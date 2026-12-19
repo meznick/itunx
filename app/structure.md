@@ -9,7 +9,9 @@
 - `sections/` — классы секций — [sections/structure.md](sections/structure.md).
 - `settings.py` — настройки на уровне приложения, сейчас только DEBUG`.
 - `utils.py` — `утилиты которые могут использоваться в любой из частей проекта.
-- `static/index.html` — фронтенд (отдаёт `main.py`).
+- `static/index.html` — разметка обзора медиатеки и инспектора (отдаёт `main.py`).
+- `static/explorer.css` — оформление и адаптивная раскладка.
+- `static/explorer.js` — статистика, поиск, дерево, свойства и hex.
 
 ## Агентам
 
