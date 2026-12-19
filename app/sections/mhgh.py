@@ -55,7 +55,8 @@ class MHGH(BaseSection):
         self.inner_sections: list[MHOH] = []
         off = self.header_len
         while off + 16 <= len(self.raw) and self.raw.startswith(MHOH.MAGIC, off):
-            el = MHOH(self.raw, off)
+            total = struct.unpack_from("<I", self.raw, off + 8)[0]
+            el = MHOH(self.raw[off:off + total], off)
             self.inner_sections.append(el)
             if el.total_len <= 0:
                 break

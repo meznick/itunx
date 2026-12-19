@@ -115,7 +115,8 @@ class ITLHeader(BaseSection):
     def verify(self) -> None:
         """Check the envelope's verified invariants.
 
-        The header must be exactly HEADER_SIZE bytes, the lib_version
+        The header must be exactly HEADER_SIZE bytes and the stored raw
+        header must match header_len, the lib_version
         field and the unknown-static bytes at 0x3C/0x40/0x50/0x6C must
         match the constants verified against the live library and 29
         snapshots (app/__init__.py), the 0x68..0x6B gap must be zero, and
@@ -126,6 +127,11 @@ class ITLHeader(BaseSection):
         if self.header_len != HEADER_SIZE:
             raise ValueError(
                 f"envelope header length {self.header_len} != {HEADER_SIZE}"
+            )
+        if len(self.raw) != self.header_len:
+            raise ValueError(
+                f"envelope raw header {len(self.raw)} bytes != "
+                f"header_len {self.header_len}"
             )
         if self.lib_version != UNKNOWN_STATIC_4_0C:
             raise ValueError(
@@ -318,7 +324,8 @@ class ITL:
         sections = []
         offset = 0
         while offset < len(self.body):
-            sec = MSDH(self.body, offset)
+            total_len = struct.unpack_from("<I", self.body, offset + 8)[0]
+            sec = MSDH(self.body[offset:offset + total_len], offset)
             sections.append(sec)
             offset = sec.end
 

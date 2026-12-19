@@ -29,27 +29,29 @@ class MSDH(BaseSection):
     RAW_SUBTYPES = {4, 19}
 
     def __init__(self, raw_data: bytes, offset: int):
+        """Разобрать секцию msdh из её байтов (буфер начинается с магии).
+
+        offset — абсолютное смещение секции в расшифрованном теле: от него
+        считаются абсолютные смещения записей и потомков.
+        """
         super().__init__()
-        assert raw_data[offset:offset + 4] == self.MAGIC
+        assert raw_data[:4] == self.MAGIC
         self.offset = offset
-        self.header_len = struct.unpack_from("<I", raw_data, offset + 4)[0]
-        self.total_len = struct.unpack_from("<I", raw_data, offset + 8)[0]
-        self.subtype = struct.unpack_from("<I", raw_data, offset + 12)[0]
+        self.header_len = struct.unpack_from("<I", raw_data, 4)[0]
+        self.total_len = struct.unpack_from("<I", raw_data, 8)[0]
+        self.subtype = struct.unpack_from("<I", raw_data, 12)[0]
 
         assert 16 <= self.header_len <= self.total_len
         self.end = offset + self.total_len
-        assert self.end <= len(raw_data)
+        assert self.total_len <= len(raw_data)
 
-        self._raw = raw_data[offset:offset + self.header_len]
+        self._raw = raw_data[:self.header_len]
         self.kind = self.SUBTYPES.get(self.subtype, f"unknown_{self.subtype}")
-        self.child = None if self.subtype in self.RAW_SUBTYPES \
-            else raw_data[offset + self.header_len: offset + self.header_len + 4]
+        payload = raw_data[self.header_len:self.total_len]
+        self.child = None if self.subtype in self.RAW_SUBTYPES else payload[:4]
 
-        payload = raw_data[offset + self.header_len:self.end]
-        # Kept for the lazy item walkers below; bytes are immutable, so
-        # this is a reference, not a copy.
-        # todo: remove full raw itl from properties
-        self._raw_data = raw_data
+        # Секция хранит только собственные байты: заголовок в _raw,
+        # payload — в контейнере дочерней секции (inner_sections[0].raw).
         self._item_offsets: list[int] | None = None
         self._items: "list[MITH] | None" = None
         self._first_item: "MITH | None" = None
@@ -82,38 +84,58 @@ class MSDH(BaseSection):
             return None
         return struct.unpack_from("<I", self.inner_sections[0].raw, 8)[0]
 
+    @property
+    def _payload(self) -> bytes:
+        """Собственные байты payload секции из контейнера дочерней секции."""
+        return self.inner_sections[0].raw
+
+    def _record_offsets(self) -> list[int]:
+        """Локальные смещения записей mith/miph внутри payload секции."""
+        if self.kind not in ("mlth", "mlph") or self.child is None:
+            return []
+        if self._item_offsets is None:
+            payload = self._payload
+            off = struct.unpack_from("<I", payload, 4)[0]
+            count = struct.unpack_from("<I", payload, 8)[0]
+            offsets = []
+            for _ in range(count):
+                if payload[off:off + 4] not in (b"mith", b"miph"):
+                    break
+                offsets.append(off)
+                off += struct.unpack_from("<I", payload, off + 8)[0]
+            self._item_offsets = offsets
+        return self._item_offsets or []
+
     def item_offsets(self) -> list[int]:
         """
         Method for webapp (to refactor or remove later).
         Absolute offsets of the mith/miph records of a list section.
         """
-        if self.kind not in ("mlth", "mlph") or self.child is None:
-            return []
-        if self._item_offsets is None:
-            raw = self._raw_data
-            child = self.offset + self.header_len
-            off = child + struct.unpack_from("<I", raw, child + 4)[0]
-            count = struct.unpack_from("<I", raw, child + 8)[0]
-            offsets = []
-            for _ in range(count):
-                if raw[off:off + 4] not in (b"mith", b"miph"):
-                    break
-                offsets.append(off)
-                off += struct.unpack_from("<I", raw, off + 8)[0]
-            self._item_offsets = offsets
-        return self._item_offsets or []
+        base = self.offset + self.header_len
+        return [base + rel for rel in self._record_offsets()]
+
+    def _parse_record(self, rel: int) -> "MITH":
+        """Разобрать запись mith по локальному смещению rel в payload и
+        проверить её до выдачи наружу: битая запись не должна попасть
+        в CLI/веб без ошибки."""
+        payload = self._payload
+        total = struct.unpack_from("<I", payload, rel + 8)[0]
+        item = MITH(payload[rel:rel + total], self.offset + self.header_len + rel)
+        item.verify()
+        return item
 
     @property
     def items(self) -> list["MITH"]:
         """
         Method for webapp (to refactor or remove later).
-        Parsed mith records of an mlth section, in file order (cached).
+        Parsed and verified mith records of an mlth section, in file order
+        (cached).
         """
         if self.kind != "mlth":
             raise TypeError(f"section {self.kind!r} has no mith items")
         if self._items is None:
             self._items = [
-                MITH(self._raw_data, off) for off in self.item_offsets()
+                self._parse_record(rel) for rel in self._record_offsets()
             ]
         return self._items
 
@@ -121,14 +143,15 @@ class MSDH(BaseSection):
     def first_item(self) -> "MITH | None":
         """
         Method for webapp (to refactor or remove later).
-        First mith record of an mlth section, parsed once (cached).
+        First mith record of an mlth section, parsed and verified once
+        (cached).
         """
         if self.kind != "mlth":
             return None
         if self._first_item is None:
-            offsets = self.item_offsets()
+            offsets = self._record_offsets()
             if offsets:
-                self._first_item = MITH(self._raw_data, offsets[0])
+                self._first_item = self._parse_record(offsets[0])
         return self._first_item
 
     def verify(self, envelope: "ITLHeader | None" = None,
@@ -143,6 +166,11 @@ class MSDH(BaseSection):
 
         :raises: ValueError
         """
+        if len(self.raw) != self.header_len:
+            raise ValueError(
+                f"msdh {self.kind!r} at 0x{self.offset:X}: raw header "
+                f"{len(self.raw)} bytes != header_len {self.header_len}"
+            )
         if len(self.inner_sections) != 1:
             raise ValueError(
                 f"msdh {self.kind!r} at 0x{self.offset:X}: expected exactly "

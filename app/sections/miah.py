@@ -27,51 +27,68 @@ class MIAH(BaseSection):
     OFF_RATING = 0x28
     OFF_RATING_FLAG = 0x29
 
-    def __init__(self, raw_data: bytes, offset: int):
+    def __init__(self, raw_data: bytes, offset: int = 0):
+        """Разобрать запись miah из её байтов (буфер начинается с магии).
+
+        offset — смещение записи внутри payload секции mlah: от него
+        считаются наружу отдаваемые смещения потомков.
+        """
         super().__init__()
-        assert raw_data[offset:offset + 4] == self.MAGIC
+        assert raw_data[:4] == self.MAGIC
         self.offset = offset
-        self.header_len = struct.unpack_from("<I", raw_data, offset + self.OFF_HEADER_LEN)[0]
-        self.total_len = struct.unpack_from("<I", raw_data, offset + self.OFF_TOTAL_LEN)[0]
+        self.header_len = struct.unpack_from("<I", raw_data, self.OFF_HEADER_LEN)[0]
+        self.total_len = struct.unpack_from("<I", raw_data, self.OFF_TOTAL_LEN)[0]
         self.end = offset + self.total_len
         assert 16 <= self.header_len <= self.total_len, (
             f"miah at 0x{offset:X}: header_len={self.header_len}, "
             f"total_len={self.total_len}"
         )
-        assert self.end <= len(raw_data), (
+        assert self.total_len <= len(raw_data), (
             f"miah at 0x{offset:X} runs past the payload"
         )
 
         self.child_count = struct.unpack_from(
-            "<I", raw_data, offset + self.OFF_CHILD_COUNT
+            "<I", raw_data, self.OFF_CHILD_COUNT
         )[0]
         self.album_id = struct.unpack_from(
-            "<I", raw_data, offset + self.OFF_ALBUM_ID
+            "<I", raw_data, self.OFF_ALBUM_ID
         )[0]
         self.album_pid = struct.unpack_from(
-            "<Q", raw_data, offset + self.OFF_ALBUM_PID
+            "<Q", raw_data, self.OFF_ALBUM_PID
         )[0]
-        self.compilation = raw_data[offset + self.OFF_COMPILATION]
+        self.compilation = raw_data[self.OFF_COMPILATION]
         self.unknown_20 = struct.unpack_from(
-            "<Q", raw_data, offset + self.OFF_UNKNOWN_20
+            "<Q", raw_data, self.OFF_UNKNOWN_20
         )[0]
-        self.rating = raw_data[offset + self.OFF_RATING]
-        self.rating_flag = raw_data[offset + self.OFF_RATING_FLAG]
+        self.rating = raw_data[self.OFF_RATING]
+        self.rating_flag = raw_data[self.OFF_RATING_FLAG]
         # todo: in webapp use this property to display in hex-viewer
-        self.raw = bytes(raw_data[offset:self.end])
+        self.raw = bytes(raw_data[:self.total_len])
         self.raw_header = self.raw[:self.header_len]
 
         # Обход цепочки дочерних mhoh; текстовые типы 300/301/302
         # декодируются, прочие типы остаются непрозрачными диапазонами.
         self.inner_sections: list[MHOH] = []
-        off = offset + self.header_len
-        while off + 16 <= self.end and str(raw_data[off:off + 4]) == str(MHOH.MAGIC):
-            el = MHOH(raw_data, off)
+        off = self.header_len
+        while off + 16 <= self.total_len and raw_data[off:off + 4] == MHOH.MAGIC:
+            total = struct.unpack_from("<I", raw_data, off + 8)[0]
+            if total <= 0:
+                raise ValueError(
+                    f"miah at 0x{self.offset:X}: mhoh child at +0x{off:X} "
+                    f"has total_len {total} <= 0"
+                )
+            if off + total > self.total_len:
+                raise ValueError(
+                    f"miah at 0x{self.offset:X}: mhoh child at +0x{off:X} "
+                    f"runs to +0x{off + total:X}, past the record end "
+                    f"+0x{self.total_len:X}"
+                )
+            el = MHOH(raw_data[off:off + total], offset + off)
             self.inner_sections.append(el)
-            off += el.total_len
+            off += total
         # Смещение, где остановился обход; verify() проверяет, что цепочка
         # покрывает запись ровно до конца.
-        self.section_end = off
+        self.section_end = offset + off
 
     @property
     def strings(self) -> dict[str, str]:
@@ -94,7 +111,8 @@ class MIAH(BaseSection):
     def verify(self) -> None:
         """Проверить собственные инварианты записи.
 
-        Границы кадра, число дочерних mhoh из оффсета @0x0C равно числу
+        Границы кадра, сохранённые байты записи имеют длину total_len,
+        число дочерних mhoh из оффсета @0x0C равно числу
         пройденных элементов (VERIFIED на живой библиотеке: совпадает во
         всех 629 записях), цепочка mhoh покрывает запись ровно до конца
         (у miah есть total_len); каскад в MHOH.verify. Raises
@@ -104,6 +122,11 @@ class MIAH(BaseSection):
             raise ValueError(
                 f"miah at 0x{self.offset:X}: header_len={self.header_len} "
                 f"out of bounds for total_len={self.total_len}"
+            )
+        if len(self.raw) != self.total_len:
+            raise ValueError(
+                f"miah at 0x{self.offset:X}: raw record {len(self.raw)} bytes "
+                f"!= total_len {self.total_len}"
             )
         if self.end != self.offset + self.total_len:
             raise ValueError(

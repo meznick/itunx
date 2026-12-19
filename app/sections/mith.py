@@ -18,55 +18,74 @@ class MITH(BaseSection):
 
     MAGIC = b"mith"
 
-    def __init__(self, raw_data: bytes, offset: int):
+    def __init__(self, raw_data: bytes, offset: int = 0):
+        """Разобрать запись mith из её байтов (буфер начинается с магии).
+
+        offset — абсолютное смещение записи в расшифрованном теле: от него
+        считаются все наружу отдаваемые смещения и адреса потомков.
+        """
         super().__init__()
-        assert raw_data[offset:offset + 4] == self.MAGIC
+        assert raw_data[:4] == self.MAGIC
         self.offset = offset
-        self.header_len = struct.unpack_from("<I", raw_data, offset + 4)[0]
-        self.total_len = struct.unpack_from("<I", raw_data, offset + 8)[0]
+        self.header_len = struct.unpack_from("<I", raw_data, 4)[0]
+        self.total_len = struct.unpack_from("<I", raw_data, 8)[0]
         self.end = offset + self.total_len
         assert 16 <= self.header_len <= self.total_len, (
-            f"mith at 0x{offset:X}: header_len={self.header_len}, "
+            f"mith at 0x{self.offset:X}: header_len={self.header_len}, "
             f"total_len={self.total_len}"
         )
-        assert self.end <= len(raw_data), f"mith at 0x{offset:X} runs past the body"
-        self._raw = bytes(raw_data[offset:self.end])
+        assert self.total_len <= len(raw_data), (
+            f"mith at 0x{self.offset:X} runs past the body"
+        )
+        self._raw = bytes(raw_data[:self.total_len])
 
         for spec in MITH_FIELDS:
             if spec.offset + spec.width > self.header_len:
                 raise ValueError(
-                    f"mith at 0x{offset:X}: field {spec.name} at 0x{spec.offset:X} "
-                    f"does not fit the 0x{self.header_len:X}-byte header"
+                    f"mith at 0x{self.offset:X}: field {spec.name} at "
+                    f"0x{spec.offset:X} does not fit the "
+                    f"0x{self.header_len:X}-byte header"
                 )
         self.fields = {
-            spec.name: struct.unpack_from(spec.fmt, raw_data, offset + spec.offset)[0]
+            spec.name: struct.unpack_from(spec.fmt, raw_data, spec.offset)[0]
             for spec in MITH_FIELDS
         }
 
         self.inner_sections: list[MHOH] = []
         self.strings: dict[str, str] = {}
         self.unknown: list[tuple[int, int, int]] = []
-        off = offset + self.header_len
-        while off + 16 <= self.end and raw_data[off:off + 4] == MHOH.MAGIC:
-            el = MHOH(raw_data, off)
+        off = self.header_len
+        while off + 16 <= self.total_len and raw_data[off:off + 4] == MHOH.MAGIC:
+            total = struct.unpack_from("<I", raw_data, off + 8)[0]
+            if total <= 0:
+                raise ValueError(
+                    f"mith at 0x{self.offset:X}: mhoh child at +0x{off:X} "
+                    f"has total_len {total} <= 0"
+                )
+            if off + total > self.total_len:
+                raise ValueError(
+                    f"mith at 0x{self.offset:X}: mhoh child at +0x{off:X} "
+                    f"runs to +0x{off + total:X}, past the record end "
+                    f"+0x{self.total_len:X}"
+                )
+            el = MHOH(raw_data[off:off + total], offset + off)
             self.inner_sections.append(el)
             if el.value is not None and el.name is not None:
                 self.strings[el.name] = el.value
             elif el.payload_len > 0:
                 self.unknown.append((el.type, el.payload_offset, el.payload_len))
-            if el.total_len <= 0:
-                break
-            off += el.total_len
+            off += total
         # Offset where the walk stopped; verify() checks the chain covers
         # the record exactly.
-        self.section_end = off
+        self.section_end = offset + off
 
         self.values = {**self.fields, **self.strings}
 
     def verify(self) -> None:
         """Проверить собственные инварианты записи.
 
-        Длины кадра согласованы, поля фиксированного заголовка помещаются в него,
+        Длины кадра согласованы, сохранённые байты записи имеют длину
+        total_len, поля фиксированного заголовка помещаются в него,
         цепочка mhoh покрывает запись ровно до конца (у mith есть total_len,
         поэтому это его собственный инвариант кадра). Каскад в
         MHOH.verify. Raises ValueError на первом расхождении.
@@ -75,6 +94,11 @@ class MITH(BaseSection):
             raise ValueError(
                 f"mith at 0x{self.offset:X}: header_len={self.header_len} "
                 f"out of bounds for total_len={self.total_len}"
+            )
+        if len(self.raw) != self.total_len:
+            raise ValueError(
+                f"mith at 0x{self.offset:X}: raw record {len(self.raw)} bytes "
+                f"!= total_len {self.total_len}"
             )
         if self.end != self.offset + self.total_len:
             raise ValueError(

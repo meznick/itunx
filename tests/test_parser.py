@@ -242,10 +242,9 @@ class MSDHTests(unittest.TestCase):
         self.assertEqual(len(sec.raw), 0x60)
 
     def test_offset_is_respected(self):
-        prefix = b"\x00" * 7
         # A minimal valid mhgh child: magic + 16-byte header, zero entries.
         payload = b"mhgh" + struct.pack("<III", 16, 0, 0)
-        sec = MSDH(prefix + make_msdh(12, payload), len(prefix))
+        sec = MSDH(make_msdh(12, payload), 7)
 
         self.assertEqual(sec.offset, 7)
         self.assertEqual(sec.kind, "mhgh")
@@ -318,6 +317,36 @@ class MSDHTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             sec.items
 
+    def test_walkers_use_section_bytes_only(self):
+        mith = make_mith(
+            fields={0x10: ("<I", 5)},
+            mhohs=make_mhoh(2, "Two"),
+        )
+        payload = make_list_payload(mith)
+        raw = make_msdh(1, payload)
+        sec = MSDH(raw, 7)
+
+        # секция не держит ссылку на общие байты тела
+        self.assertFalse(hasattr(sec, "_raw_data"))
+        self.assertEqual(sec.raw, raw[:0x60])
+        self.assertEqual(sec.inner_sections[0].raw, payload)
+
+        # смещения обхода остаются абсолютными в расшифрованном теле
+        base = 7 + 0x60
+        expected = base + 0x20
+        self.assertEqual(sec.item_offsets(), [expected])
+        self.assertEqual(sec.first_item.offset, expected)
+        self.assertEqual(sec.first_item.end, expected + len(mith))
+        item = sec.items[0]
+        self.assertEqual(item.offset, expected)
+        self.assertEqual(item.fields["track_id"], 5)
+        self.assertEqual(item.values["name"], "Two")
+        self.assertEqual(item.field_range("track_id"), (expected + 0x10, 4))
+        self.assertEqual(
+            item.field_range("name"),
+            (expected + 0x2F4 + 0x18 + 16, len("Two")),
+        )
+
     def test_mlah_child_is_parsed(self):
         records = make_miah(
             fields={0x0C: ("<I", 1), 0x10: ("<I", 7), 0x28: ("<B", 60)},
@@ -349,11 +378,31 @@ class MSDHTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sec.verify()
 
+    def test_verify_catches_raw_length_mismatch(self):
+        sec = MSDH(make_msdh(1, b"mlth"), 0)
+        sec.raw = sec.raw[:-1]
+
+        with self.assertRaises(ValueError):
+            sec.verify()
+
+    def test_items_reject_corrupted_child_magic(self):
+        mhoh = make_mhoh(2, "One")
+        mith = bytearray(make_mith(fields={0x10: ("<I", 7)}, mhohs=mhoh))
+        # портим магию дочернего mhoh: обход остановится, verify поймает разрыв
+        mith[0x2F4:0x2F4 + 4] = b"xxxx"
+        payload = make_list_payload(bytes(mith))
+        sec = MSDH(make_msdh(1, payload), 0)
+
+        with self.assertRaises(ValueError):
+            sec.items
+        # границы записей считаются по заголовкам без разбора mith
+        self.assertEqual(sec.item_offsets(), [0x60 + 0x20])
+
 
 class MHOHTests(unittest.TestCase):
     def test_decodes_utf8_text_element(self):
         raw = make_mhoh(2, "Hello")
-        el = MHOH(raw, 0)
+        el = MHOH(raw)
 
         self.assertEqual(el.type, 2)
         self.assertEqual(el.name, "name")
@@ -364,13 +413,13 @@ class MHOHTests(unittest.TestCase):
         self.assertEqual(el.payload_len, len(raw) - 0x18)
 
     def test_decodes_utf16_text_element(self):
-        el = MHOH(make_mhoh(4, "Björk", encoding=1), 0)
+        el = MHOH(make_mhoh(4, "Björk", encoding=1))
 
         self.assertEqual(el.value, "Björk")
 
     def test_unknown_type_keeps_payload_opaque(self):
         raw = make_mhoh(56, None)
-        el = MHOH(raw, 0)
+        el = MHOH(raw)
 
         self.assertIsNone(el.name)
         self.assertIsNone(el.value)
@@ -378,17 +427,34 @@ class MHOHTests(unittest.TestCase):
         self.assertEqual(el.payload_len, len(raw) - 0x18)
 
     def test_known_non_text_type_is_not_decoded(self):
-        el = MHOH(make_mhoh(54, None), 0)
+        el = MHOH(make_mhoh(54, None))
 
         self.assertEqual(el.name, "cloud_artwork_plist")
         self.assertIsNone(el.value)
 
     def test_offset_is_respected(self):
-        prefix = b"\x00" * 7
-        el = MHOH(prefix + make_mhoh(2, "Hi"), len(prefix))
+        el = MHOH(make_mhoh(2, "Hi"), 7)
 
         self.assertEqual(el.offset, 7)
         self.assertEqual(el.data_offset, 7 + 0x18 + 16)
+
+    def test_offset_shifts_absolute_addresses(self):
+        raw = make_mhoh(2, "Hi")
+        el = MHOH(raw, 0x100)
+
+        self.assertEqual(el.offset, 0x100)
+        self.assertEqual(el.end, 0x100 + len(raw))
+        self.assertEqual(el.payload_offset, 0x100 + 0x18)
+        self.assertEqual(el.data_offset, 0x100 + 0x18 + 16)
+        self.assertEqual(el.value, "Hi")
+        self.assertEqual(el.raw, raw)
+
+    def test_verify_catches_raw_length_mismatch(self):
+        el = MHOH(make_mhoh(2, "Hi"))
+        el.raw = el.raw[:-1]
+
+        with self.assertRaises(ValueError):
+            el.verify()
 
 
 class MITHTests(unittest.TestCase):
@@ -410,7 +476,7 @@ class MITHTests(unittest.TestCase):
 
     def test_parses_scalars_and_text_children(self):
         record = self.make_record()
-        item = MITH(record, 0)
+        item = MITH(record)
 
         self.assertEqual(item.offset, 0)
         self.assertEqual(item.total_len, len(record))
@@ -431,7 +497,7 @@ class MITHTests(unittest.TestCase):
 
     def test_field_range_points_at_the_bytes(self):
         record = self.make_record()
-        item = MITH(record, 0)
+        item = MITH(record)
 
         self.assertEqual(item.field_range("track_id"), (0x10, 4))
         self.assertEqual(item.field_range("artwork_key"), (0x80, 8))
@@ -441,8 +507,7 @@ class MITHTests(unittest.TestCase):
         self.assertIsNone(item.field_range("nope"))
 
     def test_offset_is_respected(self):
-        prefix = b"\x00" * 7
-        item = MITH(prefix + self.make_record(), len(prefix))
+        item = MITH(self.make_record(), 7)
 
         self.assertEqual(item.offset, 7)
         self.assertEqual(item.field_range("track_id"), (7 + 0x10, 4))
@@ -456,7 +521,50 @@ class MITHTests(unittest.TestCase):
 
     def test_rejects_truncated_record(self):
         with self.assertRaises(AssertionError):
-            MITH(make_mith()[:-1], 0)
+            MITH(make_mith()[:-1])
+
+    def test_verify_catches_raw_length_mismatch(self):
+        item = MITH(self.make_record())
+        item.raw = item.raw[:-1]
+
+        with self.assertRaises(ValueError):
+            item.verify()
+
+    def test_rejects_zero_length_child(self):
+        record = bytearray(make_mith(mhohs=make_mhoh(2, "T")))
+        struct.pack_into("<I", record, 0x2F4 + 8, 0)
+
+        with self.assertRaises(ValueError):
+            MITH(bytes(record))
+
+    def test_rejects_child_past_record_end(self):
+        mhoh = make_mhoh(2, "T")
+        record = bytearray(make_mith(mhohs=mhoh))
+        struct.pack_into("<I", record, 0x2F4 + 8, len(mhoh) + 16)
+
+        with self.assertRaises(ValueError):
+            MITH(bytes(record))
+
+    def test_offset_shifts_absolute_addresses(self):
+        record = self.make_record()
+        item = MITH(record, 0x100)
+
+        self.assertEqual(item.offset, 0x100)
+        self.assertEqual(item.end, 0x100 + len(record))
+        self.assertEqual(item.section_end, item.end)
+        self.assertEqual(item.raw, record)
+        self.assertEqual(item.field_range("track_id"), (0x100 + 0x10, 4))
+        rng = item.field_range("name")
+        self.assertEqual(
+            record[rng[0] - 0x100:rng[0] - 0x100 + rng[1]], b"Song"
+        )
+        self.assertEqual(
+            item.unknown[0][1] - item.offset,
+            0x2F4
+            + len(make_mhoh(2, "Song"))
+            + len(make_mhoh(4, "Artist"))
+            + 0x18,
+        )
 
     def test_mac_epoch_helper(self):
         self.assertEqual(
@@ -488,7 +596,7 @@ class MIAHTests(unittest.TestCase):
 
     def test_parses_scalars_and_text_children(self):
         record = self.make_record()
-        item = MIAH(record, 0)
+        item = MIAH(record)
 
         self.assertEqual(item.offset, 0)
         self.assertEqual(item.total_len, len(record))
@@ -506,8 +614,7 @@ class MIAHTests(unittest.TestCase):
         self.assertEqual(item.unknown, [])
 
     def test_offset_is_respected(self):
-        prefix = b"\x00" * 7
-        item = MIAH(prefix + self.make_record(), len(prefix))
+        item = MIAH(self.make_record(), 7)
 
         self.assertEqual(item.offset, 7)
         self.assertEqual(item.raw_header[:4], b"miah")
@@ -516,7 +623,7 @@ class MIAHTests(unittest.TestCase):
     def test_verify_catches_child_count_mismatch(self):
         record = bytearray(self.make_record())
         struct.pack_into("<I", record, 0x0C, 2)
-        item = MIAH(bytes(record), 0)
+        item = MIAH(bytes(record))
 
         with self.assertRaises(ValueError):
             item.verify()
@@ -526,7 +633,7 @@ class MIAHTests(unittest.TestCase):
             fields={0x0C: ("<I", 1)},
             mhohs=make_mhoh(300, "Album") + b"\x00" * 4,
         )
-        item = MIAH(record, 0)
+        item = MIAH(record)
 
         with self.assertRaises(ValueError):
             item.verify()
@@ -536,7 +643,7 @@ class MIAHTests(unittest.TestCase):
             fields={0x0C: ("<I", 1)},
             mhohs=make_mhoh(50, None),
         )
-        item = MIAH(record, 0)
+        item = MIAH(record)
         item.verify()
 
         self.assertEqual(item.strings, {})
@@ -547,10 +654,36 @@ class MIAHTests(unittest.TestCase):
 
     def test_rejects_truncated_record(self):
         with self.assertRaises(AssertionError):
-            MIAH(self.make_record()[:-1], 0)
+            MIAH(self.make_record()[:-1])
+
+    def test_verify_catches_raw_length_mismatch(self):
+        item = MIAH(self.make_record())
+        item.raw = item.raw[:-1]
+
+        with self.assertRaises(ValueError):
+            item.verify()
+
+    def test_rejects_zero_length_child(self):
+        record = bytearray(make_miah(
+            fields={0x0C: ("<I", 1)}, mhohs=make_mhoh(300, "Album"),
+        ))
+        struct.pack_into("<I", record, 0x58 + 8, 0)
+
+        with self.assertRaises(ValueError):
+            MIAH(bytes(record))
+
+    def test_rejects_child_past_record_end(self):
+        mhoh = make_mhoh(300, "Album")
+        record = bytearray(make_miah(
+            fields={0x0C: ("<I", 1)}, mhohs=mhoh,
+        ))
+        struct.pack_into("<I", record, 0x58 + 8, len(mhoh) + 16)
+
+        with self.assertRaises(ValueError):
+            MIAH(bytes(record))
 
     def test_payload_reflects_edits(self):
-        item = MIAH(self.make_record(), 0)
+        item = MIAH(self.make_record())
         item.rating = 100
         item.rating_flag = 0x01
         item.album_id = 43
@@ -697,6 +830,13 @@ class ITLHeaderTests(unittest.TestCase):
         raw = make_header()[:-1]
         with self.assertRaises(ValueError):
             ITLHeader(raw)
+
+    def test_verify_catches_raw_length_mismatch(self):
+        header = ITLHeader(make_header())
+        header.raw = header.raw[:-1]
+
+        with self.assertRaises(ValueError):
+            header.verify()
 
 
 class SyntheticFullProcessTests(unittest.TestCase):

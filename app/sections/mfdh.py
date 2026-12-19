@@ -102,9 +102,15 @@ class MFDH(BaseSection):
 
         The fields duplicated between the mfdh block and the envelope
         header must agree, the uncompressed length must include the
-        envelope, and the serialized payload must stay at the fixed
+        envelope, the stored raw header must match header_len, and the
+        serialized payload must stay at the fixed
         LEN. Raises ValueError on the first mismatch.
         """
+        if len(self.raw) != self.header_len:
+            raise ValueError(
+                f"mfdh raw header {len(self.raw)} bytes != "
+                f"header_len {self.header_len}"
+            )
         if len(self.dump) != self.LEN:
             raise ValueError(
                 f"mfdh payload serialized to {len(self.dump)} != {self.LEN}"

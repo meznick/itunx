@@ -252,6 +252,43 @@ class WebappEndpointsTest(unittest.TestCase):
         # the section starts at the msdh wrapper; the mlth child follows
         self.assertEqual(bytes.fromhex(data["bytes"])[:4], b"msdh")
 
+    def test_hex_section_crosses_wrapper_payload_boundary(self):
+        explorer = self.client.app.state.explorer
+        sections = explorer.sections()
+        section = next(s for s in sections if s["kind"] == "mlth")
+        boundary = section["header_len"]
+        chunk = self.client.get(
+            "/api/hex",
+            params={
+                "node": section["id"],
+                "offset": boundary - 2,
+                "length": 6,
+            },
+        ).json()
+        # хвост нулевого паддинга msdh + магия дочерней секции mlth
+        self.assertEqual(bytes.fromhex(chunk["bytes"]), b"\x00\x00mlth")
+        self.assertEqual(chunk["start"], section["offset"] + boundary - 2)
+        start = section["offset"] + boundary - 2
+        self.assertEqual(
+            bytes.fromhex(chunk["bytes"]),
+            explorer.body[start:start + 6],
+        )
+
+    def test_hex_section_clamps_to_its_bytes(self):
+        sections = self.client.get("/api/sections").json()["sections"]
+        section = next(s for s in sections if s["kind"] == "mlth")
+        chunk = self.client.get(
+            "/api/hex",
+            params={
+                "node": section["id"],
+                "offset": section["size"] - 4,
+                "length": 8192,
+            },
+        ).json()
+        # окно режется собственными байтами секции, а не соседями в теле
+        self.assertEqual(chunk["length"], 4)
+        self.assertEqual(chunk["total"], section["size"])
+
     def test_hex_records_and_field(self):
         sections = self.client.get("/api/sections").json()["sections"]
         section = next(s for s in sections if s["kind"] == "mlth")

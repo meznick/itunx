@@ -20,21 +20,28 @@ class MHOH(BaseSection):
     OFF_TOTAL_LEN = 0x08
     OFF_TYPE = 0x0C
 
-    def __init__(self, raw_data: bytes, offset: int):
+    def __init__(self, raw_data: bytes, offset: int = 0):
+        """Разобрать элемент mhoh из его байтов (буфер начинается с магии).
+
+        offset — адрес элемента в адресном пространстве родителя (у mith —
+        абсолютный в теле): от него считаются все наружу отдаваемые смещения.
+        """
         super().__init__()
-        assert raw_data[offset:offset + 4] == self.MAGIC
+        assert raw_data[:4] == self.MAGIC
         self.offset = offset
-        self.header_len = struct.unpack_from("<I", raw_data, offset + self.OFF_HEADER_LEN)[0]
-        self.total_len = struct.unpack_from("<I", raw_data, offset + self.OFF_TOTAL_LEN)[0]
+        self.header_len = struct.unpack_from("<I", raw_data, self.OFF_HEADER_LEN)[0]
+        self.total_len = struct.unpack_from("<I", raw_data, self.OFF_TOTAL_LEN)[0]
         self.end = offset + self.total_len
         assert 16 <= self.header_len <= self.total_len, (
-            f"mhoh at 0x{offset:X}: header_len={self.header_len}, "
+            f"mhoh at 0x{self.offset:X}: header_len={self.header_len}, "
             f"total_len={self.total_len}"
         )
-        assert self.end <= len(raw_data), f"mhoh at 0x{offset:X} runs past the body"
-        self._raw = bytes(raw_data[offset:self.end])
+        assert self.total_len <= len(raw_data), (
+            f"mhoh at 0x{self.offset:X} runs past the body"
+        )
+        self._raw = bytes(raw_data[:self.total_len])
 
-        self.type = struct.unpack_from("<I", raw_data, offset + self.OFF_TYPE)[0]
+        self.type = struct.unpack_from("<I", raw_data, self.OFF_TYPE)[0]
         self.name = MHOH_TYPES.get(self.type)
         self.payload_offset = offset + self.header_len
         self.payload_len = self.total_len - self.header_len
@@ -44,13 +51,14 @@ class MHOH(BaseSection):
         self.data_len = 0
         self.value = None
         if self.type in TEXT_MHOH_TYPES:
-            self.encoding = struct.unpack_from("<I", raw_data, self.payload_offset)[0]
-            self.data_len = struct.unpack_from("<I", raw_data, self.payload_offset + 4)[0]
-            self.data_offset = self.payload_offset + 16
+            self.encoding = struct.unpack_from("<I", raw_data, self.header_len)[0]
+            self.data_len = struct.unpack_from("<I", raw_data, self.header_len + 4)[0]
+            data_start = self.header_len + 16
+            self.data_offset = offset + data_start
             # Clamp the read to the element: a malformed length must not
             # bleed into the next record.
-            stop = min(self.data_offset + self.data_len, self.end)
-            raw = raw_data[self.data_offset:stop]
+            stop = min(data_start + self.data_len, self.total_len)
+            raw = raw_data[data_start:stop]
             self.value = raw.decode(
                 TEXT_ENCODINGS.get(self.encoding, "utf-8"), "replace"
             )
@@ -58,7 +66,8 @@ class MHOH(BaseSection):
     def verify(self) -> None:
         """Check the element's self-consistency.
 
-        The stored lengths must agree with each other, and a text
+        The stored lengths must agree with each other, the stored raw
+        bytes must have the total_len length, and a text
         element's declared data length must fit inside the element — the
         parse-time decode clamps a malformed length instead of failing, so
         this is where the overrun gets flagged. Raises ValueError on
@@ -68,6 +77,11 @@ class MHOH(BaseSection):
             raise ValueError(
                 f"mhoh at 0x{self.offset:X}: header_len={self.header_len} "
                 f"out of bounds for total_len={self.total_len}"
+            )
+        if len(self.raw) != self.total_len:
+            raise ValueError(
+                f"mhoh at 0x{self.offset:X}: raw element {len(self.raw)} bytes "
+                f"!= total_len {self.total_len}"
             )
         if self.end != self.offset + self.total_len:
             raise ValueError(

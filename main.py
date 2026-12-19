@@ -21,6 +21,7 @@ import re
 import struct
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
@@ -35,6 +36,9 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.sections.mith import MITH
+
+if TYPE_CHECKING:
+    from app.sections.msdh import MSDH
 
 
 DEFAULT_ITL = "/nvme2tb/iTunes/iTunes Library.itl"
@@ -751,14 +755,19 @@ class Explorer:
 
     # -- hex view --------------------------------------------------------
 
-    def _hex_range(self, node: str) -> tuple[str, int, int]:
-        """(space, base offset, byte length) addressed by a node id."""
+    def _hex_range(self, node: str) -> tuple[str, int, int, MSDH | None]:
+        """(space, base offset, byte length, owning section) for a node id.
+
+        Section-scoped nodes also return their MSDH section: the hex
+        bytes are sliced from the section's own bytes, so the window is
+        naturally limited to the section and can never spill past it.
+        """
         if node == "file":
-            return "file", 0, len(self.raw)
+            return "file", 0, len(self.raw), None
         if node == "header":
-            return "file", 0, self.header.header_len
+            return "file", 0, self.header.header_len, None
         if node == "body":
-            return "body", 0, len(self.body)
+            return "body", 0, len(self.body), None
 
         track_match = re.fullmatch(r"s(\d+)-t-(\d+)", node)
         if track_match:
@@ -767,7 +776,8 @@ class Explorer:
                 track = self.tracks(index)[position]
             except (KeyError, IndexError):
                 raise KeyError(node)
-            return "body", track["offset"], track["size"]
+            sec = self.itl.inner_sections[index]
+            return "body", track["offset"], track["size"], sec
 
         match = re.fullmatch(r"s(\d+)(?:-(records|f-(.+)))?", node)
         if not match:
@@ -781,24 +791,48 @@ class Explorer:
             item = self._first_item(index)
             if item is not None:
                 tlen = struct.unpack_from("<I", self.body, item + 8)[0]
-                return "body", item, tlen
-            return "body", sec.offset, sec.total_len
+                return "body", item, tlen, sec
+            return "body", sec.offset, sec.total_len, sec
         if match.group(3):
             rng = self._field_range(index, match.group(3))
             if rng is not None:
-                return "body", rng[0], rng[1]
-        return "body", sec.offset, sec.total_len
+                return "body", rng[0], rng[1], sec
+        return "body", sec.offset, sec.total_len, sec
+
+    @staticmethod
+    def _section_chunk(sec: MSDH, start: int, count: int) -> bytes:
+        """Байты [start, start+count) из собственных байтов секции.
+
+        start — абсолютный адрес в расшифрованном теле; заголовок msdh
+        лежит в sec.raw, payload — в контейнере дочерней секции.
+        """
+        local = start - sec.offset
+        parts: list[bytes] = []
+        remaining = count
+        if local < sec.header_len:
+            n = min(remaining, sec.header_len - local)
+            parts.append(sec.raw[local:local + n])
+            local += n
+            remaining -= n
+        if remaining:
+            payload = sec.inner_sections[0].raw
+            p = local - sec.header_len
+            parts.append(payload[p:p + remaining])
+        return b"".join(parts)
 
     def hex_dump(self, node: str, offset: int, length: int) -> dict:
-        space, base, total = self._hex_range(node)
+        space, base, total, section = self._hex_range(node)
         if total <= 0:
             offset = 0
         else:
             offset = min(offset, total)
         start = base + offset
         count = max(0, min(length, total - offset))
-        data = self.raw if space == "file" else self.body
-        chunk = data[start:start + count]
+        if section is not None:
+            chunk = self._section_chunk(section, start, count)
+        else:
+            data = self.raw if space == "file" else self.body
+            chunk = data[start:start + count]
         return {
             "node": node,
             "space": space,
