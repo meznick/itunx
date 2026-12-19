@@ -45,10 +45,7 @@ class MSDH(BaseSection):
         self.child = None if self.subtype in self.RAW_SUBTYPES \
             else raw_data[offset + self.header_len: offset + self.header_len + 4]
 
-        # todo: remove:
-        #   self.payload + self.replace_payload
-        #   instead of payload use "raw data class" with bytes in "raw" property
-        self.payload = raw_data[offset + self.header_len:self.end]
+        payload = raw_data[offset + self.header_len:self.end]
         # Kept for the lazy item walkers below; bytes are immutable, so
         # this is a reference, not a copy.
         # todo: remove full raw itl from properties
@@ -57,13 +54,13 @@ class MSDH(BaseSection):
         self._items: "list[MITH] | None" = None
         self._first_item: "MITH | None" = None
         if self.subtype == 16:
-            self._inner_sections.append(MFDH(self.payload))
+            self._inner_sections = [MFDH(payload)]
         elif self.subtype == 12:
-            self._inner_sections.append(MHGH(self.payload))
+            self._inner_sections = [MHGH(payload)]
         elif self.subtype == 9:
-            self._inner_sections.append(MLAH(self.payload))
+            self._inner_sections = [MLAH(payload)]
         else:
-            self._inner_sections.append(Raw(self.payload))
+            self._inner_sections = [Raw(payload)]
 
     @property
     def child_header_len(self) -> int | None:
@@ -73,7 +70,7 @@ class MSDH(BaseSection):
         """
         if self.child is None:
             return None
-        return struct.unpack_from("<I", self.payload, 4)[0]
+        return struct.unpack_from("<I", self.inner_sections[0].raw, 4)[0]
 
     @property
     def item_count(self) -> int | None:
@@ -83,7 +80,7 @@ class MSDH(BaseSection):
         """
         if self.kind not in ("mlth", "mlph") or self.child is None:
             return None
-        return struct.unpack_from("<I", self.payload, 8)[0]
+        return struct.unpack_from("<I", self.inner_sections[0].raw, 8)[0]
 
     def item_offsets(self) -> list[int]:
         """
@@ -134,65 +131,48 @@ class MSDH(BaseSection):
                 self._first_item = MITH(self._raw_data, offsets[0])
         return self._first_item
 
-    def replace_payload(self, new_payload: bytes) -> None:
-        """
-        Замена непрозрачного payload'а списков/raw/
-        unknown-секций с починкой `total_len` и child-magic. Для распарсенных
-        секций (mfdh/mhgh/mlah) запрещена — их правят через атрибуты.
-        """
-        if self.inner_sections and not isinstance(self.inner_sections[0], Raw):
-            raise ValueError(
-                f"msdh {self.kind!r} at 0x{self.offset:X}: the payload is "
-                f"parsed into an inner section; edit its fields instead"
-            )
-        self.payload = new_payload
-        self.total_len = self.header_len + len(new_payload)
-        self.end = self.offset + self.total_len
-        header = bytearray(self.raw)
-        struct.pack_into("<I", header, 8, self.total_len)
-        self.raw = bytes(header)
-        if self.subtype not in self.RAW_SUBTYPES:
-            self.child = new_payload[:4]
-        if self.inner_sections:
-            self.inner_sections[0] = Raw(new_payload)
-
     def verify(self, envelope: "ITLHeader | None" = None,
                body_len: int | None = None) -> None:
-        """Check the section frame and cascade into the parsed child.
-
-        The serialized size (``raw_header`` plus the child's serialized
-        payload, or the raw payload for unparsed subtypes) must equal
-        ``total_len``. An mfdh child additionally requires the envelope
-        and body length for its cross-checks; an mhgh or mlah child
-        verifies without context. Raises ``ValueError`` on the first
-        mismatch.
         """
-        payload_len = (
-            len(self.inner_sections[0].dump)
-            if len(self.inner_sections) == 1
-            else len(self.payload)
-        )
+        Проверить фрейм секции и триггернуть проверку для дочернего блока.
+
+        Сериализованный размер должен совпадать с total_len.
+        Для mfdh-ребёнка нужны общий заголовок библиотеки и
+        длина тела для перекрёстных проверок; mhgh, mlah и Raw
+        проверяются без контекста.
+
+        :raises: ValueError
+        """
+        # todo: here and in other verify(): verification should check only current
+        #   section size. only case where section has field 'total length' dumpable
+        #   or when child is raw class
+        if len(self.inner_sections) != 1:
+            raise ValueError(
+                f"msdh {self.kind!r} at 0x{self.offset:X}: expected exactly "
+                f"one inner section, got {len(self.inner_sections)}"
+            )
+        child = self.inner_sections[0]
+        payload_len = len(child.dump)
         if len(self.raw) + payload_len != self.total_len:
             raise ValueError(
                 f"msdh {self.kind!r} at 0x{self.offset:X}: serialized size "
                 f"{len(self.raw)} + {payload_len} != "
                 f"total_len {self.total_len}"
             )
-        if len(self.inner_sections) == 1:
-            if isinstance(self.inner_sections[0], MFDH):
-                if envelope is None or body_len is None:
-                    raise ValueError(
-                        f"msdh mfdh at 0x{self.offset:X}: envelope and body "
-                        f"length are required to verify the mfdh block"
-                    )
-                self.inner_sections[0].verify(envelope, body_len)
-            else:
-                self.inner_sections[0].verify()
+        if isinstance(child, MFDH):
+            if envelope is None or body_len is None:
+                raise ValueError(
+                    f"msdh mfdh at 0x{self.offset:X}: envelope and body "
+                    f"length are required to verify the mfdh block"
+                )
+            child.verify(envelope, body_len)
+        else:
+            child.verify()
 
     def __repr__(self):
         return (
             f"MSDH({self.kind!r}, subtype={self.subtype}, "
             f"offset=0x{self.offset:X}, header_len=0x{self.header_len:X}, "
             f"total_len=0x{self.total_len:X}, end=0x{self.end:X}, "
-            f"payload_len=0x{len(self.payload):X})"
+            f"payload_len=0x{self.total_len - self.header_len:X})"
         )

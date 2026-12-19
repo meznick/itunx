@@ -40,11 +40,11 @@ class MLAH(BaseSection):
         self.unknown_0C = struct.unpack_from("<I", self.raw, self.OFF_UNKNOWN_0C)[0]
 
         # Обход записей с переменной длиной miah
-        self.records: list[MIAH] = []
+        self.inner_sections: list[MIAH] = []
         off = self.header_len
         while off + 16 <= len(self.raw) and self.raw.startswith(MIAH.MAGIC, off):
             el = MIAH(self.raw, off)
-            self.records.append(el)
+            self.inner_sections.append(el)
             if el.total_len <= 0:
                 break
             off += el.total_len
@@ -66,27 +66,26 @@ class MLAH(BaseSection):
                 f"mlah payload serialized to {len(self.dump)} != "
                 f"{len(self.raw)}"
             )
-        if self.item_count != len(self.records):
+        if self.item_count != len(self.inner_sections):
             raise ValueError(
                 f"mlah item count {self.item_count} != "
-                f"{len(self.records)} walked records"
+                f"{len(self.inner_sections)} walked records"
             )
         if self.records_end != len(self.raw):
             raise ValueError(
                 f"mlah records end at 0x{self.records_end:X}, "
                 f"payload ends at 0x{len(self.raw):X}"
             )
-        for rec in self.records:
+        for rec in self.inner_sections:
             rec.verify()
 
     @property
     def dump(self) -> bytes:
         """Сериализовать блок, патча известные поля шапки.
 
-        Неизученные байты шапки копируются из ``self.raw``, поля шапки
+        Неизученные байты шапки копируются из ``self.raw``, поля заголовка
         перепаковываются из текущих значений атрибутов; записи
-        сериализуются через ``MIAH.payload`` (правки их шапок попадают на
-        запись). Правка строк miah изменила бы размер секции и
+        сериализуются через ``MIAH.dump``. Правка строк miah изменила бы размер секции и
         ``total_len`` у msdh и здесь не поддерживается.
         """
         head = bytearray(self.raw[:self.header_len])
@@ -94,13 +93,13 @@ class MLAH(BaseSection):
         struct.pack_into("<I", head, self.OFF_HEADER_LEN, self.header_len)
         struct.pack_into("<I", head, self.OFF_ITEM_COUNT, self.item_count)
         struct.pack_into("<I", head, self.OFF_UNKNOWN_0C, self.unknown_0C)
-        return bytes(head) + b"".join(rec.dump for rec in self.records)
+        return bytes(head) + b"".join(rec.dump for rec in self.inner_sections)
 
     def __repr__(self):
         return (
             "MLAH("
             f"header_len=0x{self.header_len:X}, "
             f"items={self.item_count}, "
-            f"records={len(self.records)}"
+            f"records={len(self.inner_sections)}"
             ")"
         )

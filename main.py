@@ -646,7 +646,9 @@ class Explorer:
             category = CATEGORIES.get(sec.kind, "other")
             item_count = None
             if sec.kind in COUNT_KINDS and sec.child is not None:
-                item_count = struct.unpack_from("<I", sec.payload, 8)[0]
+                item_count = struct.unpack_from(
+                    "<I", sec.inner_sections[0].raw, 8
+                )[0]
 
             first_item = self._first_item(index)
             record_header_len = None
@@ -677,23 +679,6 @@ class Explorer:
                     field["first_offset"] = sec.offset + sec.header_len + entry["offset"]
                     field["first_length"] = entry["length"]
                     fields.append(field)
-                # Payload beyond the parsed 144-byte block: embedded
-                # per-track play-state plists (NOTES §3.8).
-                if len(sec.payload) > mfdh.LEN:
-                    start = mfdh.LEN
-                    fields.append(
-                        {
-                            "name": "embedded_plists",
-                            "label": "Embedded play-state plists",
-                            "offset": start,
-                            "length": len(sec.payload) - start,
-                            "type": "serialized plists",
-                            "value": f"{len(sec.payload) - start} B (NOTES §3.8)",
-                            "unknown": True,
-                            "first_offset": sec.offset + sec.header_len + start,
-                            "first_length": len(sec.payload) - start,
-                        }
-                    )
 
             out.append(
                 {
