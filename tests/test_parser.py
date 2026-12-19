@@ -1,7 +1,7 @@
-"""Tests for the ``app/parser.py`` parser and the ``app/sections`` records.
+"""Tests for the app/parser.py parser and the app/sections records.
 
 Synthetic tests never touch a real library; the live-library tests are
-env-gated by ``ITL_TEST_PATH`` (the same convention as the Rust integration
+env-gated by ITL_TEST_PATH (the same convention as the Rust integration
 tests) and only read the file.
 
 Run with::
@@ -93,7 +93,7 @@ def make_header() -> bytes:
 
 
 def make_mfdh_block(envelope: ITLHeader, body_len: int, crypt_len: int) -> bytes:
-    """Build the 144-byte little-endian mfdh block matching ``envelope``."""
+    """Build the 144-byte little-endian mfdh block matching envelope."""
     block = bytearray(0x90)
     block[0x00:0x04] = b"mfdh"
     struct.pack_into("<I", block, 0x04, 0x90)
@@ -130,7 +130,7 @@ def make_mhoh(
     encoding: int = 3,
     header_len: int = 0x18,
 ) -> bytes:
-    """Build one mhoh element. ``text=None`` leaves an opaque payload."""
+    """Build one mhoh element. text=None leaves an opaque payload."""
     if text is None:
         payload = b"\xde\xad\xbe\xef" * 4
     else:
@@ -156,7 +156,7 @@ def make_mith(
 
 
 def make_list_payload(records: bytes, header_len: int = 0x20) -> bytes:
-    """Build the mlth/mlph child header for ``records``."""
+    """Build the mlth/mlph child header for records."""
     head = b"mlth" + struct.pack("<II", header_len, 1)
     return head + b"\x00" * (header_len - len(head)) + records
 
@@ -166,7 +166,7 @@ def make_miah(
     mhohs: bytes = b"",
     header_len: int = 0x58,
 ) -> bytes:
-    """Собрать одну запись miah с фиксированной шапкой и mhoh-потомками."""
+    """Собрать одну запись miah с фиксированным заголовком и mhoh-потомками."""
     header = bytearray(header_len)
     header[0:4] = b"miah"
     struct.pack_into("<I", header, 4, header_len)
@@ -181,7 +181,7 @@ def make_mlah_payload(
     header_len: int = 0x5C,
     count: int | None = None,
 ) -> bytes:
-    """Собрать шапку списка mlah для ``records`` (count — авто, если None)."""
+    """Собрать заголовок списка mlah для records (count — авто, если None)."""
     if count is None:
         count = 0
         off = 0
@@ -743,7 +743,7 @@ class SyntheticFullProcessTests(unittest.TestCase):
         grown = track.inner_sections[0].raw + bytes(range(200))
         replace_raw_payload(track, grown)
         # Хелпер держит фрейм согласованным: total_len и поле длины в
-        # шапке msdh следуют за новым payload.
+        # заголовке msdh следуют за новым payload.
         self.assertEqual(track.total_len, track.header_len + len(grown))
         self.assertEqual(
             struct.unpack_from("<I", track.raw, 0x08)[0], track.total_len

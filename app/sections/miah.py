@@ -97,8 +97,8 @@ class MIAH(BaseSection):
         Границы кадра, число дочерних mhoh из оффсета @0x0C равно числу
         пройденных элементов (VERIFIED на живой библиотеке: совпадает во
         всех 629 записях), цепочка mhoh покрывает запись ровно до конца
-        (у miah есть total_len); каскад в ``MHOH.verify``. Raises
-        ``ValueError`` на первом расхождении.
+        (у miah есть total_len); каскад в MHOH.verify. Raises
+        ValueError на первом расхождении.
         """
         if not 16 <= self.header_len <= self.total_len:
             raise ValueError(
@@ -124,13 +124,13 @@ class MIAH(BaseSection):
 
     @property
     def dump(self) -> bytes:
-        """Сериализовать запись, патча разобранные поля шапки.
+        """Сериализовать запись, патча разобранные поля заголовка.
 
-        Неизученные байты шапки и цепочка mhoh копируются из ``self.raw``;
+        Неизученные байты заголовка и цепочка mhoh копируются из self.raw;
         разобранные скаляры перепаковываются из текущих значений
         атрибутов, поэтому правки (например, рейтинга) попадают на запись.
         Дочерние mhoh не пересобираются — правка строк изменила бы размер
-        записи и ``total_len`` у msdh.
+        записи и total_len у msdh.
         """
         out = bytearray(self.raw)
         out[self.OFF_MAGIC:self.OFF_MAGIC + 4] = self.MAGIC

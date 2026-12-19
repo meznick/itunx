@@ -7,7 +7,7 @@ from app.sections.miah import MIAH
 class MLAH(BaseSection):
     """
     [Master "List of Albums" Header]
-    Секция альбомов ``mlah`` (msdh subtype 9).
+    Секция альбомов mlah (msdh subtype 9).
     Заголовок списка: magic, header_len, число записей, неизвестный u32;
     резерв 0x10..header_len.
     Содержит записи miah, идущие подряд (не фиксированной длины).
@@ -52,11 +52,11 @@ class MLAH(BaseSection):
     def verify(self) -> None:
         """Проверить собственные инварианты блока.
 
-        Число записей из шапки @+8 равно числу пройденных записей (в живой
-        библиотеке 629 = 629, как и ``album_count`` конверта); каскад в
-        ``MIAH.verify``. Покрытие payload проверяет ``MSDH.verify`` по
-        ``total_len`` (у mlah нет собственного поля полной длины). Raises
-        ``ValueError`` на первом расхождении.
+        Число записей из заголовка @+8 равно числу пройденных записей (в живой
+        библиотеке 629 = 629, как и album_count конверта); каскад в
+        MIAH.verify. Покрытие payload проверяет MSDH.verify по
+        total_len (у mlah нет собственного поля полной длины). Raises
+        ValueError на первом расхождении.
         """
         if self.item_count != len(self.inner_sections):
             raise ValueError(
@@ -67,12 +67,12 @@ class MLAH(BaseSection):
 
     @property
     def dump(self) -> bytes:
-        """Сериализовать блок, патча известные поля шапки.
+        """Сериализовать блок, патча известные поля заголовка.
 
-        Неизученные байты шапки копируются из ``self.raw``, поля заголовка
+        Неизученные байты заголовка копируются из self.raw, поля заголовка
         перепаковываются из текущих значений атрибутов; записи
-        сериализуются через ``MIAH.dump``. Правка строк miah изменила бы размер секции и
-        ``total_len`` у msdh и здесь не поддерживается.
+        сериализуются через MIAH.dump. Правка строк miah изменила бы размер секции и
+        total_len у msdh и здесь не поддерживается.
         """
         head = bytearray(self.raw[:self.header_len])
         head[self.OFF_MAGIC:self.OFF_MAGIC + 4] = self.MAGIC

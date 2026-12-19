@@ -23,7 +23,7 @@ flowchart TB
 
     BODY --> FRAMES["msdh-фреймы подряд<br/>обход по total_len"]
 
-    FRAMES --> F0["msdh[0] · subtype=16<br/>mfdh · внутренняя шапка"]
+    FRAMES --> F0["msdh[0] · subtype=16<br/>mfdh · внутренний заголовок"]
     FRAMES --> F1["msdh[1] · subtype=12<br/>mhgh · информация о библиотеке"]
     FRAMES --> F2["msdh[2] · subtype=9<br/>mlah · альбомы (miah)"]
     FRAMES --> F3["msdh[3] · subtype=11<br/>mlih · артисты (miih)"]
@@ -58,7 +58,7 @@ flowchart TB
 - **Тело на диске** — сжатый zlib поток; первые `crypt_len` байт (кап
   `MAX_CRYPT_LEN` = 102 400, выровнен на 16) зашифрованы AES-128-ECB с
   фиксированным ключом. `ITL.body` — уже распакованное тело, little-endian.
-- **`msdh`-фрейм** — 96-B шапка (только 4 реальных поля: `magic`,
+- **`msdh`-фрейм** — 96-B заголовок (только 4 реальных поля: `magic`,
   `header_len`, `total_len`, `subtype`; байты 16..96 — нули) + payload.
   `MSDH.SUBTYPES` сопоставляет subtype с 4-буквенным именем дочерней
   секции.

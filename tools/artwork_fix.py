@@ -8,11 +8,11 @@ fixed order of the owner decision D-2:
 
   1. Deezer API (artist + album, keyless)
   2. manual download (a row the owner fills in the report)
-  3. the track's own `.itc2` cache art (decoded per NOTES §3.5.6)
+  3. the track's own .itc2 cache art (decoded per docs/FUNDAMENTALS.md §9)
 
-The cache is read-only for us — never modified. The `.itl` is never
+The cache is read-only for us — never modified. The .itl is never
 written by this tool either; only the report, preview downloads and (on
-`apply`) the media files' tags.
+apply) the media files' tags.
 
 Usage:
   python3 tools/artwork_fix.py enumerate "<iTunes Library.itl>" \
@@ -62,8 +62,8 @@ AUDIO_EXTS = (".mp3", ".m4a", ".m4b", ".mp4", ".m4v", ".flac")
 # ---------------------------------------------------------------- parsing
 
 def guest_media_folder(itl):
-    """mhgh field type 511: a bare UTF-16LE Windows path (NOTES: verified
-    vs the XML `Music Folder` key). The mhgh element carries its own
+    """mhgh field type 511: a bare UTF-16LE Windows path (verified
+    vs the XML Music Folder key). The mhgh element carries its own
     header before the mhoh-style fields."""
     body = itl.body
     for sec in itl.inner_sections:
@@ -165,8 +165,9 @@ def find_itc2(artwork_root, lib_pid, key_hex):
 
 
 def decode_itc2(path):
-    """Decode the largest cover in an .itc2 file (NOTES §3.5.6): big-endian
-    atoms, `itch` header then `item` atoms carrying raw BGRA. Returns
+    """Decode the largest cover in an .itc2 file (docs/FUNDAMENTALS.md §9):
+    big-endian
+    atoms, itch header then item atoms carrying raw BGRA. Returns
     (width, height, bytes) as RGBA, or None."""
     try:
         from PIL import Image

@@ -20,7 +20,7 @@ class MFDH(BaseSection):
 
     Little-endian, unlike the envelope header. The two layouts mirror each
     other, so every field duplicated from the envelope is cross-checked
-    against the parsed ``ITLHeader`` in ``verify``. Offsets are relative to
+    against the parsed ITLHeader in verify. Offsets are relative to
     the start of the mfdh payload.
     """
 
@@ -103,7 +103,7 @@ class MFDH(BaseSection):
         The fields duplicated between the mfdh block and the envelope
         header must agree, the uncompressed length must include the
         envelope, and the serialized payload must stay at the fixed
-        ``LEN``. Raises ``ValueError`` on the first mismatch.
+        LEN. Raises ValueError on the first mismatch.
         """
         if len(self.dump) != self.LEN:
             raise ValueError(
@@ -174,9 +174,9 @@ class MFDH(BaseSection):
     def dump(self) -> bytes:
         """Serialize the block, patching known fields.
 
-        Unknown bytes are copied from ``self._raw``; every field parsed in
-        ``__init__`` is re-packed little-endian from its current attribute
-        value, so edits (e.g. ``uncompressed_len``) are reflected on write.
+        Unknown bytes are copied from self._raw; every field parsed in
+        __init__ is re-packed little-endian from its current attribute
+        value, so edits (e.g. uncompressed_len) are reflected on write.
         """
         out = bytearray(self._raw)
         out[self.OFF_MAGIC:self.OFF_MAGIC + 4] = self.MAGIC

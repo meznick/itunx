@@ -1,14 +1,14 @@
 # Python tooling for the ITL parser and the read-only web UI (itunx).
 #
-# `make test` runs the suite against the dev-library copy at
-# tests/test_library.itl; override with `make test ITL=/path/to/file.itl`.
+# make test runs the suite against the dev-library copy at
+# tests/test_library.itl; override with make test ITL=/path/to/file.itl.
 # The library copy is gitignored — real library data never goes into the repo.
 #
-# `make web` starts the app (main.py) on the project .venv at
+# make web starts the app (main.py) on the project .venv at
 # http://127.0.0.1:$(PORT), reading the live library by default; override
-# with `make web ITL=/path/to/file.itl PORT=8000`.
+# with make web ITL=/path/to/file.itl PORT=8000.
 
-# По умолчанию — интерпретатор проекта (.venv после `uv sync`): в нём есть
+# По умолчанию — интерпретатор проекта (.venv после uv sync): в нём есть
 # и cryptography для парсера, и fastapi для тестов webapp.
 PYTHON ?= .venv/bin/python
 ITL ?= tests/test_library.itl

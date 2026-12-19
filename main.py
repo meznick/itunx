@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """ITL Explorer: read-only web UI for an iTunes Library.itl file.
 
-FastAPI backend serving the envelope header, the top-level ``msdh``
+FastAPI backend serving the envelope header, the top-level msdh
 sections, the mith/mhoh track records and hex dumps of the decrypted body.
-All parsing is shared with the notebook and the CLI: ``app.parser``
+All parsing is shared with the notebook and the CLI: app.parser
 decrypts the file, walks the sections and parses the track records;
-the verified field map (``app.__init__``) drives the structure tree.
+the verified field map (app.__init__) drives the structure tree.
 
 The library file is only ever read, never written. Byte offsets are
 honest about their address space: the envelope header lives at real file
@@ -110,7 +110,7 @@ SECTION_CONTENTS = {
     "mlph": [
         "miph playlist records",
         "Membership entries and smart-playlist criteria",
-        "miph layout not parsed yet (NOTES §19)",
+        "miph layout not parsed yet",
     ],
     "mlqh": ["Unexplored section"],
     "stsh": ["Unexplored section"],
@@ -125,10 +125,10 @@ def build_mfdh_fields(mfdh) -> list[dict]:
     """Parsed mfdh block fields with values; gaps become unknown ranges.
 
     The mfdh block is the little-endian mirror of the envelope header plus
-    library counters. ``mfdh`` is the parsed ``MFDH`` object (see
-    ``app/sections/mfdh.py``); offsets are relative to the block start, i.e.
+    library counters. mfdh is the parsed MFDH object (see
+    app/sections/mfdh.py); offsets are relative to the block start, i.e.
     the section payload. Unknown fields carry their raw values; their
-    cross-checks against the envelope are asserted in ``MFDH.__init__``.
+    cross-checks against the envelope are asserted in MFDH.__init__.
     """
 
     entries = [

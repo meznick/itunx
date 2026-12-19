@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """
-CLI over the ``app.parser`` parser: dump an iTunes Library.itl file and
+CLI over the app.parser parser: dump an iTunes Library.itl file and
 optionally cross-check it against the iTunes Library.xml export.
 
-All .itl parsing lives in ``app.parser`` and ``app.sections`` (the
+All .itl parsing lives in app.parser and app.sections (the
 envelope, the msdh section walk, the mith/mhoh track records and the
-verified field map in ``app.__init__``); this file only formats the parsed
+verified field map in app.__init__); this file only formats the parsed
 data for the terminal. The XML side of the
 cross-check (a plist export iTunes never reads back) is handled here.
 
 Offsets marked VERIFIED in the field map were confirmed against the XML
 export (or, for Sound Check, against the iTunNORM tag inside the audio
-files) on a real library (iTunes 12.13.10.3, Windows); NOTES.md §3 has the
-details.
+files) on a real library (iTunes 12.13.10.3, Windows); docs/FUNDAMENTALS.md
+has the details.
 """
 
 import argparse

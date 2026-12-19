@@ -9,10 +9,10 @@ class MITH(BaseSection):
     """
     One mith track record: fixed-header scalars plus mhoh children.
 
-    ``fields`` holds every ``MITH_FIELDS`` value, ``strings`` the decoded
-    text mhoh elements and ``unknown`` the ``(type, payload_offset,
-    payload_len)`` ranges of elements that do not follow the verified text
-    layout. ``values`` is the merged scalar+text dict. All offsets are
+    fields holds every MITH_FIELDS value, strings the decoded
+    text mhoh elements and unknown the (type, payload_offset,
+    payload_len) ranges of elements that do not follow the verified text
+    layout. values is the merged scalar+text dict. All offsets are
     absolute in the decrypted body.
     """
 
@@ -66,10 +66,10 @@ class MITH(BaseSection):
     def verify(self) -> None:
         """Проверить собственные инварианты записи.
 
-        Длины кадра согласованы, поля фиксированной шапки помещаются в неё,
+        Длины кадра согласованы, поля фиксированного заголовка помещаются в него,
         цепочка mhoh покрывает запись ровно до конца (у mith есть total_len,
         поэтому это его собственный инвариант кадра). Каскад в
-        ``MHOH.verify``. Raises ``ValueError`` на первом расхождении.
+        MHOH.verify. Raises ValueError на первом расхождении.
         """
         if not 16 <= self.header_len <= self.total_len:
             raise ValueError(
@@ -96,7 +96,7 @@ class MITH(BaseSection):
         self.verify_inner()
 
     def field_range(self, name: str) -> tuple[int, int] | None:
-        """Absolute ``(offset, length)`` of a scalar field or text element."""
+        """Absolute (offset, length) of a scalar field or text element."""
         spec = MITH_BY_NAME.get(name)
         if spec is not None:
             return self.offset + spec.offset, spec.width

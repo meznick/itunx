@@ -14,7 +14,7 @@ python3 tools/itl_inspect.py "<копия библиотеки>/iTunes Library.i
 
 Требует Python 3 + `cryptography` (без venv). Вывод:
 
-- `== header ==` — размер файла/шапки, версия iTunes, Library PID,
+- `== header ==` — размер файла/заголовка, версия iTunes, Library PID,
   crypt_size, сжатый/распакованный размер тела;
 - `== sections ==` — таблица `msdh`-секций: смещение, длина, child-magic,
   header_len, item count;
@@ -36,7 +36,7 @@ exit 1 при проблемах) → `apply` (вшивание RGB → 600px LA
 ## `tools/ipod_inspect.py` — инспектор iPod-баз
 
 Работает по `--tree-root` (путь к `iPod_Control`; без монтирования — можно
-на копию `tests/ipod-db/`) или по образу. Подкоманды: `mhbd` (шапка БД),
+на копию `tests/ipod-db/`) или по образу. Подкоманды: `mhbd` (заголовок БД),
 `census` (перепись mhsd-списков под mhbd, без полного разбора mhit),
 `artdb` (структура ArtworkDB), `art` (декод обложки по mhii `image_id`,
 `--out` — BMP). Исторические баги (пофикшены): `--art-id` адресовал индекс

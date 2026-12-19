@@ -1,5 +1,5 @@
 /* One-time sanity probe: prints sizeof/offsetof for the struct fields the
- * Rufin `ipod` crate session reads, compiled against the SAME installed
+ * Rufin ipod crate session reads, compiled against the SAME installed
  * headers the bindgen layouts were generated from. Output is compared
  * against crates/ipod/src/ffi/layouts.rs (spot numbers recorded in that
  * file's header comment). Build: see docs/LIBGPOD.md (same recipe as

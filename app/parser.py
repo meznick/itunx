@@ -1,10 +1,10 @@
 """ITL envelope, msdh sections and mith/mhoh track records.
 
-Shared by ``ilt reconstruct.ipynb`` (the exploratory front end),
-``tests/test_parser.py``, the read-only web UI (``app/``) and
-the CLI tools in ``tools/``. The parser is layered: the 144-byte envelope
+Shared by ilt reconstruct.ipynb (the exploratory front end),
+tests/test_parser.py, the read-only web UI (app/) and
+the CLI tools in tools/. The parser is layered: the 144-byte envelope
 header is big-endian, the decrypted body is a sequence of little-endian
-``msdh`` sections walked by their own ``total_len``, and each section
+msdh sections walked by their own total_len, and each section
 payload is interpreted by subtype. mlth sections carry mith track records;
 each mith holds scalar fields in its fixed header and a chain of mhoh
 elements (the string fields). Unknown subtypes and raw payloads are
@@ -12,11 +12,12 @@ preserved verbatim, which keeps the decrypted body byte-identical across a
 read/write cycle.
 
 All offsets exposed by the record classes are absolute offsets into the
-decrypted body; ``offset`` on a record and the field ranges returned by
-``MITH.field_range`` use the same address space as ``MSDH.offset``.
+decrypted body; offset on a record and the field ranges returned by
+MITH.field_range use the same address space as MSDH.offset.
 
-Format notes and verified offsets: NOTES.md §3. Structure diagrams:
-docs/DIAGRAM_PHYSICAL.md and docs/DIAGRAM_LOGICAL.md.
+Format notes and verified offsets: docs/FUNDAMENTALS.md (field maps:
+docs/PARSER.md §2). Structure diagrams: docs/DIAGRAM_PHYSICAL.md and
+docs/DIAGRAM_LOGICAL.md.
 """
 
 import struct
@@ -44,7 +45,7 @@ class ITLHeader(BaseSection):
     """The 144-byte big-endian envelope header.
 
     Known fields are parsed into attributes and written back by
-    ``to_bytes``; every other byte is preserved verbatim in ``raw``.
+    to_bytes; every other byte is preserved verbatim in raw.
     """
 
     MAGIC = b"hdfm"
@@ -114,13 +115,13 @@ class ITLHeader(BaseSection):
     def verify(self) -> None:
         """Check the envelope's verified invariants.
 
-        The header must be exactly ``HEADER_SIZE`` bytes, the lib_version
+        The header must be exactly HEADER_SIZE bytes, the lib_version
         field and the unknown-static bytes at 0x3C/0x40/0x50/0x6C must
         match the constants verified against the live library and 29
         snapshots (app/__init__.py), the 0x68..0x6B gap must be zero, and
         the iTunes version must fit its field and be re-encodable as
         ASCII. Content-dependent fields (counts, timestamps, 0x58) are
-        not checked. Raises ``ValueError`` on the first mismatch.
+        not checked. Raises ValueError on the first mismatch.
         """
         if self.header_len != HEADER_SIZE:
             raise ValueError(
@@ -184,9 +185,9 @@ class ITLHeader(BaseSection):
     def to_bytes(self, body_len: int | None = None, crypt_len: int | None = None) -> bytes:
         """Serialize the header, patching known fields.
 
-        ``body_len`` is the compressed body length; when supplied, the total
-        file length at 0x08 is recomputed. ``crypt_len`` updates the encrypted
-        prefix length at 0x5C. Unknown fields are copied from ``self.raw``.
+        body_len is the compressed body length; when supplied, the total
+        file length at 0x08 is recomputed. crypt_len updates the encrypted
+        prefix length at 0x5C. Unknown fields are copied from self.raw.
         """
         out = bytearray(self.raw)
 
@@ -223,11 +224,11 @@ class ITLHeader(BaseSection):
 class ITL:
     """Minimal reader/writer for the iTunes Library.itl envelope.
 
-    The body is a zlib stream whose first ``crypt_len`` bytes are
+    The body is a zlib stream whose first crypt_len bytes are
     AES-128-ECB encrypted. Re-compressing the decrypted body does not
     reproduce the original compressed bytes: zlib output depends on the
     compressor version and parameters. The invariant that matters is that
-    ``ITL(ITL(data).to_bytes()).body == ITL(data).body``.
+    ITL(ITL(data).to_bytes()).body == ITL(data).body.
     """
 
     body_key = b"BHUILuilfghuila3"
@@ -337,8 +338,8 @@ class ITL:
     def _verify_sections(self, body_len: int) -> None:
         """Cascade the integrity checks into every section.
 
-        ``body_len`` is the uncompressed body length the mfdh block must
-        account for. Raises ``ValueError`` on the first mismatch.
+        body_len is the uncompressed body length the mfdh block must
+        account for. Raises ValueError on the first mismatch.
         """
         for sec in self.inner_sections:
             sec.verify(self.header, body_len)
@@ -349,9 +350,9 @@ class ITL:
         Patches the derived mfdh fields into the output first — the
         uncompressed length is recomputed from the section totals — so
         the dump is always self-consistent regardless of the edits that
-        happened before it. This is the body that ``verify`` checks and
-        ``compress_body`` writes; as a side effect it refreshes
-        ``MFDH.uncompressed_len`` on the parsed block.
+        happened before it. This is the body that verify checks and
+        compress_body writes; as a side effect it refreshes
+        MFDH.uncompressed_len on the parsed block.
         """
         body_len = sum(sec.total_len for sec in self.inner_sections)
         for sec in self.inner_sections:
@@ -372,7 +373,7 @@ class ITL:
         be a well-formed msdh frame, the frames must be contiguous and
         cover the body exactly. Then the semantic cascade runs against
         the dumped length, so the mfdh uncompressed length is compared
-        with the size that will actually be written. Raises ``ValueError``
+        with the size that will actually be written. Raises ValueError
         on the first mismatch.
         """
         offset = 0
@@ -404,9 +405,9 @@ class ITL:
         Dumps the sections first (refreshing the derived mfdh fields), so
         the size comparisons run against the bytes that would actually be
         written, not against stale attribute values — safe any time after
-        construction, edits included. After a parse, ``__init__``
+        construction, edits included. After a parse, __init__
         additionally requires the dump to equal the decrypted body.
-        Raises ``ValueError`` on the first mismatch.
+        Raises ValueError on the first mismatch.
         """
         self._inmemory_dump()
         self.header.verify()
@@ -420,11 +421,11 @@ class ITL:
     def compress_body(self) -> bytes:
         """Recompress and encrypt the current body.
 
-        The body comes from ``dump`` — the sections serialized with the
+        The body comes from dump — the sections serialized with the
         derived mfdh fields patched in — and is fully verified before
         writing, so an inconsistent edit can never reach the file.
-        The encrypted prefix length ``n`` is derived from the compressed
-        size (capped at ``MAX_CRYPT_LEN``, block-aligned); when it differs
+        The encrypted prefix length n is derived from the compressed
+        size (capped at MAX_CRYPT_LEN, block-aligned); when it differs
         from the stored value, the block is re-dumped with the new value
         and recompressed, so the envelope and mfdh always carry the same
         value that is finally written.

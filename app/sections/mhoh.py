@@ -8,10 +8,10 @@ class MHOH(BaseSection):
     """One mhoh element: a typed child of a mith/miph record.
 
     The first 16 bytes are the common header (magic, header length, total
-    length, type). Text types (``TEXT_MHOH_TYPES``) carry an encoding and a
+    length, type). Text types (TEXT_MHOH_TYPES) carry an encoding and a
     byte length after the header, then 8 zero bytes and the payload; all
-    other types keep their payload opaque — ``value`` stays ``None`` and
-    ``payload_offset``/``payload_len`` expose the bytes for inspection.
+    other types keep their payload opaque — value stays None and
+    payload_offset/payload_len expose the bytes for inspection.
     Offsets are absolute in the decrypted body.
     """
 
@@ -61,7 +61,7 @@ class MHOH(BaseSection):
         The stored lengths must agree with each other, and a text
         element's declared data length must fit inside the element — the
         parse-time decode clamps a malformed length instead of failing, so
-        this is where the overrun gets flagged. Raises ``ValueError`` on
+        this is where the overrun gets flagged. Raises ValueError on
         the first mismatch.
         """
         if not 16 <= self.header_len <= self.total_len:

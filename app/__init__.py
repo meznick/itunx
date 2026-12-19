@@ -4,11 +4,11 @@ from typing import NamedTuple
 class MithField(NamedTuple):
     """One mith fixed-header field.
 
-    ``fmt`` is the little-endian ``struct`` format used to read the value,
-    ``width`` its byte size and ``type`` the human-readable label shown by
+    fmt is the little-endian struct format used to read the value,
+    width its byte size and type the human-readable label shown by
     the UI. The notes are the verified semantics; the whole map was
     cross-checked against the XML export (or the file-side tag where XML
-    has no field — Sound Check) on the live library, see NOTES.md §3.5.
+    has no field — Sound Check) on the live library, see docs/PARSER.md §2.
     """
 
     name: str
@@ -22,8 +22,8 @@ class MithField(NamedTuple):
 # mith fixed-header fields, in offset order. VERIFIED against
 # iTunes Library.xml exactly, except 0x58 (Sound Check): XML does not
 # export it, so it was cross-checked against the iTunNORM tag inside the
-# audio files (NOTES.md §3.5.4). 0x80 is 8 bytes LE and doubles as the
-# track Persistent ID (NOTES.md §3.5.5/§3.5.7); 0xA6 is the content
+# audio files (docs/FUNDAMENTALS.md §5). 0x80 is 8 bytes LE and doubles as
+# the track Persistent ID (docs/FUNDAMENTALS.md §7); 0xA6 is the content
 # rating byte, not a u32.
 MITH_FIELDS = (
     MithField("track_id", 0x10, "<I", 4, "u32",
@@ -84,16 +84,16 @@ MHOH_TYPES = {
     32: "sort_artist",
     54: "cloud_artwork_plist",
     60: "owner_name?",        # hypothesis: library owner / account display name
-    # Строки записи альбома (`miah`): mhoh с 24-байтовыми заголовками.
+    # Строки записи альбома (miah): mhoh с 24-байтовыми заголовками.
     300: "album",
     301: "artist",
     302: "album_artist",
-    # Запись `mhgh` (24-байтовый заголовок): имя библиотеки (гипотеза).
+    # Запись mhgh (24-байтовый заголовок): имя библиотеки (гипотеза).
     508: "library_name?",
 }
 
 # mhoh types whose payload follows the known encoding/length/text layout
-# (NOTES.md §3.5.8). Everything else — 54 (cloud artwork plist), 56 (raw
+# (docs/FUNDAMENTALS.md §6). Everything else — 54 (cloud artwork plist), 56 (raw
 # plist blob), 60 — is an opaque payload and must not be decoded with the
 # string layout: there the length field is not a character count, and
 # trusting it can read gigabytes past the record (the type-56 leak fixed
