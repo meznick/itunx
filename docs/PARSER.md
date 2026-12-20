@@ -17,25 +17,26 @@
    `compress_body()`/`to_bytes()` на запись, `tracks()` — все `mith` из
    обоих `mlth` (основной + purchased).
 3. **Секции** (`app/sections/`): `MSDH` — фрейм секции; по subtype парсит
-   внутренние `MFDH` (16), `MHGH` (12) и `MLAH` (9). Остальные subtypes
-   (mlih/mlth/mlph/mlqh/stsh/mlsh/mlrh, raw- и unknown-) держат payload
+   внутренние `MFDH` (16), `MHGH` (12), `MLAH` (9) и `MLIH` (11). Остальные subtypes
+   (mlth/mlph/mlqh/stsh/mlsh/mlrh, raw- и unknown-) держат payload
    в `Raw`-контейнере; списки (`mlth`/`mlph`) ходятся лениво
    (`item_offsets()`/`items`/`first_item`). Секция хранит только собственные
    байты (заголовок в `raw`, payload — в контейнере дочерней секции),
    ссылки на всё тело `.itl` нет: обход идёт по собственному payload
    с пересчётом в абсолютные смещения тела.
 4. **Записи**: `MITH` (756-байтовый заголовок + цепочка `mhoh`), `MIAH`
-   (альбом: заголовок 88 Б + `mhoh` 300/301/302 с 24-байтовыми заголовками)
+   (альбом: заголовок 88 Б + `mhoh` 300/301/302 с 24-байтовыми заголовками),
+   `MIIH` (артист: заголовок и `mhoh` 400–402)
    и `MHOH` (текстовые типы декодятся, непрозрачные — диапазонами).
    Смещения `MITH`/`MHOH` — **абсолютные в расшифрованном теле**;
-   `MLAH`/`MIAH` (как `MFDH`/`MHGH`) адресуют payload секции msdh.
+   `MLAH`/`MIAH`, `MLIH`/`MIIH` (как `MFDH`/`MHGH`) адресуют payload секции msdh.
 
 Контракт конструкторов: каждый класс получает буфер, начинающийся с
 собственной магии (обрезку делает родитель: `ITL` → `ITLHeader`/`MSDH`,
-`MSDH` → `MITH`, `MITH`/`MHGH`/`MIAH` → `MHOH`, `MLAH` → `MIAH`), и
+`MSDH` → `MITH`, `MITH`/`MHGH`/`MIAH` → `MHOH`, `MLAH` → `MIAH`, `MLIH` → `MIIH`, `MIIH` → `MHOH`), и
 читает поля с нуля. Второй параметр `offset` — адрес начала сущности в
 адресном пространстве родителя (у `MSDH`, `MITH` и их `MHOH` — абсолютный
-в теле; у `MIAH` и `MHOH` внутри `MHGH` — относительно payload): от него
+в теле; у `MIAH`/`MIIH` и `MHOH` внутри `MHGH` — относительно payload): от него
 считаются все наружу отдаваемые смещения.
 
 ## 2. Карты полей (`app/__init__.py`)
@@ -76,7 +77,7 @@ msdh, mfdh) — с `header_len`, у записей (mith, mhoh, miah) — с
 - `MSDH.verify()` — ровно одна внутренняя секция, сериализованный размер ==
   total_len (единственное место, где сверяется покрытие payload дочерней
   секцией: у mhgh/mlah нет своего total_len); каскад во внутреннюю секцию
-  (MFDH — с контекстом конверта, MHGH/MLAH — без).
+  (MFDH — с контекстом конверта, MHGH/MLAH/MLIH — без).
 - `MLAH.verify()` / `MIAH.verify()` — у `mlah` число записей из заголовка
   (`item_count` @+8) равно пройденным `miah`; у `miah` (есть total_len)
   границы кадра, число потомков @0x0C равно пройденным `mhoh`, цепочка
@@ -138,7 +139,7 @@ msdh, mfdh) — с `header_len`, у записей (mith, mhoh, miah) — с
    открыто, должен ли писатель держать их в синке (parser.py:308).
    Наблюдение 2026-12-17: на живой библиотеке этот plist лежит в `mhgh`
    mhoh 514, а не в `mfdh` (см. [DIAGRAM_LOGICAL.md](DIAGRAM_LOGICAL.md)).
-3. Неразобранные секции: mlih/miih, mlph/miph, mlqh, stsh,
+3. Неразобранные секции: mlph/miph, mlqh, stsh,
    mlsh, mlrh; в webapp они честно помечены («Unexplored» / «miph layout
    not parsed yet»).
 4. Гипотезы без кросс-чека: mhoh 6 (sort_name?), 60 (owner_name?); имя
@@ -157,3 +158,5 @@ msdh, mfdh) — с `header_len`, у записей (mith, mhoh, miah) — с
 [DIAGRAM_LOGICAL.md](DIAGRAM_LOGICAL.md); `structure.md` для каждой
 части проекта с инструкциями для агентов — root, `app/`, `app/sections/`,
 `tools/`, `tests/`, `docs/`.
+
+`MLIH` содержит записи `MIIH` с дочерними `MHOH`; смещения записей и их потомков относятся к payload секции. `verify()` проверяет счётчики и границы, `dump` сохраняет неизвестные байты.
