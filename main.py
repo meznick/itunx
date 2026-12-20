@@ -445,6 +445,34 @@ def track_entry(position: int, item: MITH) -> dict:
     }
 
 
+def overview_data(sections: list[MSDH]) -> dict:
+    """Musical metadata for browsing the main list, without inspector fields."""
+    tracks = []
+    albums = {}
+    for index, sec in enumerate(sections):
+        if sec.kind == "mlah":
+            for album in sec.inner_sections[0].inner_sections:
+                albums[str(album.album_id)] = {
+                    "rating": album.rating,
+                    "source": {1: "Manual", 32: "Computed"}.get(album.rating_flag),
+                }
+        if sec.kind != "mlth" or sec.subtype != 1:
+            continue
+        for position, item in enumerate(sec.items):
+            fields = item.fields
+            track = {**track_entry(position, item), "section": f"s{index}"}
+            for name in ("album", "album_artist", "genre"):
+                track[name] = item.strings.get(name, "")
+            for name in ("album_id", "total_time_ms", "size_bytes", "year",
+                         "disc_number", "track_number", "play_count", "skip_count", "rating"):
+                track[name] = fields[name]
+            for name in ("date_added", "play_date"):
+                value = fields[name]
+                track[name] = mac_epoch_to_dt(value).isoformat() if value else None
+            tracks.append(track)
+    return {"tracks": tracks, "albums": albums}
+
+
 def library_statistics(sections: list[MSDH]) -> dict:
     """Only the main list contributes. Purchased records can repeat its PIDs."""
     ratings = {str(score): 0 for score in range(0, 101, 20)}
@@ -896,6 +924,10 @@ def create_app(itl_path: str | Path = DEFAULT_ITL) -> FastAPI:
     @app.get("/api/summary")
     def api_summary(request: Request) -> dict:
         return request.app.state.explorer.summary()
+
+    @app.get("/api/overview")
+    def api_overview() -> dict:
+        return overview_data(explorer.itl.inner_sections)
 
     @app.get("/api/sections")
     def api_sections(request: Request) -> dict:

@@ -1,7 +1,5 @@
-const $ = id => document.getElementById(id);
-const esc = value => String(value).replaceAll("&","&amp;").replaceAll("<","&lt;")
-  .replaceAll(">","&gt;").replaceAll('"',"&quot;");
-const fmt = n => n.toLocaleString("en-US");
+import { $, esc, fmt, mountOverview } from "./overview.js";
+
 const hex = (n, width=8) => "0x" + n.toString(16).toUpperCase().padStart(width,"0");
 const bytes = n => n < 1024 ? n+" B" : n < 1048576 ? (n/1024).toFixed(1)+" KB" : (n/1048576).toFixed(1)+" MB";
 const trackId = (sid, index) => sid+"-t-"+index;
@@ -14,40 +12,6 @@ async function getJSON(url) {
   const response = await fetch(url);
   if (!response.ok) throw new Error(url+" returned "+response.status);
   return response.json();
-}
-
-function renderOverview() {
-  const {file,header,statistics:stats} = summary;
-  $("file-meta").innerHTML = `<b>${esc(file.name)}</b> · ${bytes(file.size)} · iTunes ${esc(header.itunes_version)}`;
-  $("updated").textContent = "Last updated "+header.update_timestamp;
-  const metric = (name,value) => `<div><dt>${name}</dt><dd>${value}</dd></div>`;
-  const c = header.counts;
-  const minutes = Math.floor(stats.duration_ms / 60000);
-  $("stats").innerHTML = metric("Tracks",fmt(c.tracks)) + metric("Albums",fmt(c.albums))
-    + metric("Artists",fmt(c.artists)) + metric("Playlists",fmt(c.playlists))
-    + metric("Duration",`${fmt(Math.floor(minutes/60))}h ${minutes%60}m`);
-
-  $("ranking").innerHTML = stats.most_played.map((t,i) => `
-    <li><button class="song" data-rank="${i}" title="${esc(t.title || "Untitled")} — ${esc(t.artist || "Unknown artist")} · Show in File Structure">
-      <span class="rank">${String(i+1).padStart(2,"0")}</span>
-      <span class="truncate"><b>${esc(t.title || "Untitled")}</b><small>${esc(t.artist || "Unknown artist")}</small></span>
-      <span>${fmt(t.plays)} ${t.plays===1?"play":"plays"}</span>
-    </button></li>`).join("") || '<li class="muted">No plays recorded</li>';
-
-  const total = Object.values(stats.ratings).reduce((a,b) => a+b,0);
-  const percent = total ? (100*stats.never_played/total).toFixed(1) : "0";
-  $("plays").innerHTML = metric("Total plays",fmt(stats.total_plays))
-    + metric("Never played",fmt(stats.never_played)+` <small>${percent}%</small>`);
-  $("ratings").innerHTML = ["100","80","60","40","20","0","other"].map(score => {
-    const count = stats.ratings[score];
-    if (score==="other" && !count) return "";
-    const neutral = score==="0" || score==="other";
-    const label = neutral ? (score==="0" ? "Unrated" : "Nonstandard")
-      : `<span class="stars" aria-label="${score/20} stars">${"★".repeat(score/20)}</span>`;
-    return `<div class="rating"><span class="muted">${label}</span>
-      <div class="track ${neutral?"neutral":""}"><i style="width:${100*count/(total||1)}%"></i></div>
-      <span>${fmt(count)}</span></div>`;
-  }).join("");
 }
 
 // All field offsets in the inspector are relative to the selected node.
@@ -212,10 +176,7 @@ $("tree").onclick = e => {
   renderTree();
 };
 
-$("ranking").onclick = e => {
-  const button = e.target.closest("[data-rank]");
-  if (!button) return;
-  const t = summary.statistics.most_played[button.dataset.rank];
+function inspectTrack(t) {
   $("query").value = "";
   search("");
   for (const id of ["file","body",t.section,t.section+"-records"]) expanded.add(id);
@@ -224,7 +185,7 @@ $("ranking").onclick = e => {
   reveal = true;
   selectNode(trackId(t.section,t.index));
   $("structure").scrollIntoView();
-};
+}
 
 let noticeTimer;
 function copyButton(value) {
@@ -395,11 +356,18 @@ async function selectNode(id) {
 
 async function boot() {
   try {
-    const [data,tree] = await Promise.all([getJSON("/api/summary"),getJSON("/api/sections")]);
+    const [data,tree,library] = await Promise.all([
+      getJSON("/api/summary"), getJSON("/api/sections"), getJSON("/api/overview")
+    ]);
     summary = data;
     sections = tree.sections;
     buildNodes();
-    renderOverview();
+    const {file,header} = summary;
+    $("file-meta").innerHTML = `<b>${esc(file.name)}</b> · ${bytes(file.size)} · iTunes ${esc(header.itunes_version)}`;
+    const [day,time] = header.update_timestamp.split(" ");
+    $("updated").innerHTML = `Last updated <time>${esc(day)}<span class="time"> ${esc(time)}</span></time>`;
+    $("updated").title = header.update_timestamp;
+    mountOverview(library,summary,inspectTrack);
     $("overview-content").hidden = false;
     $("structure").hidden = false;
     await selectNode("header");

@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <link rel="icon" href="data:,">
-  <title>ITL Explorer</title>
+  <link rel="icon" type="image/png" href="/app/static/itunx.png">
+  <link rel="apple-touch-icon" href="/app/static/itunx.png">
+  <title>iTunX</title>
   <script>
     // Apply the palette before loading CSS to avoid a flash on reload.
     const systemTheme = matchMedia("(prefers-color-scheme: dark)");
@@ -38,7 +39,7 @@
     <section id="overview">
       <header>
         <div class="wrap bar">
-          <h1><span class="logo" aria-hidden="true">♫</span> ITL Explorer</h1>
+          <h1><img class="logo" src="/app/static/itunx.png" width="56" height="56" alt="">iTunX</h1>
           <div id="file-meta" role="status">Reading library…</div>
           <a href="#structure">File Structure ↓</a>
           <button id="theme-toggle" type="button" role="switch" aria-label="Dark theme" aria-checked="false">
@@ -55,23 +56,11 @@
       <div id="overview-content" class="wrap" hidden>
         <div class="heading">
           <h2>Library Overview</h2>
+          <span id="totals"></span>
           <span id="updated"></span>
         </div>
-        <dl class="stats panel" id="stats"></dl>
-        <div class="overview-grid">
-          <section class="panel popular">
-            <div class="heading"><h3>Most Played</h3><span>All time</span></div>
-            <ol id="ranking"></ol>
-          </section>
-          <section class="panel listening">
-            <h3>Listening Stats</h3>
-            <div class="listening-content">
-              <dl id="plays"></dl>
-              <h3>Track Ratings</h3>
-              <div id="ratings"></div>
-            </div>
-          </section>
-        </div>
+        <div class="stats panel" id="stats" role="tablist" aria-label="Library Overview"></div>
+        <div id="dashboard" role="tabpanel"></div>
       </div>
     </section>
     <section id="structure" class="wrap" hidden>

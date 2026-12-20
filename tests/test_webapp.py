@@ -25,6 +25,27 @@ except ImportError:  # pragma: no cover - depends on the interpreter
 
 @unittest.skipUnless(TestClient, "fastapi is not installed")
 class StatisticsTest(unittest.TestCase):
+    def test_overview_empty(self):
+        from main import overview_data
+
+        self.assertEqual(overview_data([]), {"tracks": [], "albums": {}})
+
+    def test_overview_album_rating_sources(self):
+        from main import overview_data
+
+        albums = [
+            SimpleNamespace(album_id=i, rating=rating, rating_flag=flag)
+            for i, (rating, flag) in enumerate([(0, 0), (80, 1), (100, 32)])
+        ]
+        section = SimpleNamespace(kind="mlah", inner_sections=[
+            SimpleNamespace(inner_sections=albums)
+        ])
+        self.assertEqual(overview_data([section])["albums"], {
+            "0": {"rating": 0, "source": None},
+            "1": {"rating": 80, "source": "Manual"},
+            "2": {"rating": 100, "source": "Computed"},
+        })
+
     def test_empty(self):
         from main import library_statistics
 
@@ -113,6 +134,30 @@ class WebappEndpointsTest(unittest.TestCase):
             }).json()
             self.assertEqual(track["pid"], detail["pid"])
             self.assertEqual(track["title"], detail["title"])
+
+    def test_overview_main_tracks_and_albums(self):
+        from app.utils import mac_epoch_to_dt
+
+        data = self.client.get("/api/overview").json()
+        sections = self.client.app.state.explorer.itl.inner_sections
+        expected = [(f"s{i}", j, item) for i, s in enumerate(sections)
+                    if s.kind == "mlth" and s.subtype == 1
+                    for j, item in enumerate(s.items)]
+        for track, (sid, position, item) in zip(data["tracks"], expected, strict=True):
+            self.assertEqual((track["section"], track["index"]), (sid, position))
+            self.assertEqual(track["pid"], f'{item.fields["artwork_key"]:016X}')
+            for key in ("artist", "album", "album_artist", "genre"):
+                self.assertEqual(track[key], item.strings.get(key, ""))
+            for key in ("size_bytes", "play_count", "skip_count", "rating", "album_id"):
+                self.assertEqual(track[key], item.fields[key])
+            for key in ("date_added", "play_date"):
+                stamp = item.fields[key]
+                self.assertEqual(track[key], mac_epoch_to_dt(stamp).isoformat() if stamp else None)
+            self.assertNotIn("location_path", track)
+        albums = [a for s in sections if s.kind == "mlah"
+                  for a in s.inner_sections[0].inner_sections]
+        self.assertEqual({key: a["rating"] for key, a in data["albums"].items()},
+                         {str(a.album_id): a.rating for a in albums})
 
     def test_compact_index_and_detail(self):
         from app import MITH_BY_NAME
@@ -428,11 +473,24 @@ class WebappEndpointsTest(unittest.TestCase):
         self.assertIn("ITL Explorer", response.text)
         self.assertIn('role="switch" aria-label="Dark theme"', response.text)
         self.assertIn('href="#overview"', response.text)
+        self.assertIn('role="tablist"', response.text)
+        self.assertIn('role="tabpanel"', response.text)
+        self.assertEqual(self.client.get("/app/static/overview.js").status_code, 200)
         self.assertLess(response.text.index('id="overview"'), response.text.index("<header>"))
         for asset in ("explorer.css", "explorer.js"):
             path = "/app/static/" + asset
             self.assertIn(path, response.text)
             self.assertEqual(self.client.get(path).status_code, 200)
+
+    def test_app_icon(self):
+        page = self.client.get("/").text
+        path = "/app/static/itunx.png"
+        self.assertIn(f'<link rel="icon" type="image/png" href="{path}"', page)
+        self.assertIn(f'<img class="logo" src="{path}"', page)
+        icon = self.client.get(path)
+        self.assertEqual(icon.status_code, 200)
+        self.assertEqual(icon.headers["content-type"], "image/png")
+        self.assertTrue(icon.content.startswith(b"\x89PNG\r\n\x1a\n"))
 
     def test_health(self):
         response = self.client.get("/health")
