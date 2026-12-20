@@ -470,7 +470,8 @@ class WebappEndpointsTest(unittest.TestCase):
     def test_index(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)
-        self.assertIn("ITL Explorer", response.text)
+        self.assertIn("<title>iTunX</title>", response.text)
+        self.assertIn('alt="">iTunX</h1>', response.text)
         self.assertIn('role="switch" aria-label="Dark theme"', response.text)
         self.assertIn('href="#overview"', response.text)
         self.assertIn('role="tablist"', response.text)
