@@ -17,11 +17,14 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import json
+import plistlib
 from heapq import nlargest
 import re
 import struct
 import sys
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 from typing import TYPE_CHECKING
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -445,11 +448,59 @@ def track_entry(position: int, item: MITH) -> dict:
     }
 
 
+def artist_mhoh_fields(child, artist_offset: int) -> list[dict]:
+    """Поля mhoh с диапазонами относительно родительской записи miih."""
+    relative = child.offset - artist_offset
+    group = f"mhoh {child.type}"
+    fields = []
+
+    def add(label, value, offset, length, unknown=False):
+        fields.append({"group": group, "label": label, "value": value,
+                       "offset": offset, "length": length, "unknown": unknown})
+
+    add("Magic", "mhoh", relative, 4)
+    add("Header length", str(child.header_len), relative + 4, 4)
+    add("Total length", str(child.total_len), relative + 8, 4)
+    add("Type", str(child.type), relative + 12, 4)
+    if child.header_len > 16:
+        add("Unknown header bytes", f"{child.header_len - 16} B", relative + 16,
+            child.header_len - 16, True)
+    payload = relative + child.header_len
+    if child.value is not None:
+        add("Encoding", str(child.encoding), payload, 4)
+        add("Text byte length", str(child.data_len), payload + 4, 4)
+        add("Text header bytes", "8 B", payload + 8, 8, True)
+        label = {400: "Artist name", 401: "Artist string"}.get(child.type, "Text")
+        add(label, child.value, child.data_offset - artist_offset, child.data_len)
+    elif child.type == 402:
+        try:
+            plist = plistlib.loads(child.raw[child.header_len:])
+        except (ValueError, TypeError, OverflowError, plistlib.InvalidFileException, ExpatError):
+            add("Unparsed plist payload", f"{child.payload_len} B", payload, child.payload_len, True)
+        else:
+            add("Property list", json.dumps(plist, ensure_ascii=False, default=str),
+                payload, child.payload_len)
+            if isinstance(plist, dict):
+                artwork = plist.get("artworkInfo")
+                store = artwork.get("store") if isinstance(artwork, dict) else None
+                url = store.get("url") if isinstance(store, dict) else None
+                if isinstance(url, str):
+                    add("Artwork URL (in plist)", url, payload, child.payload_len)
+    elif child.payload_len:
+        add("Unparsed payload", f"{child.payload_len} B", payload, child.payload_len, True)
+    return fields
+
+
 def overview_data(sections: list[MSDH]) -> dict:
     """Musical metadata for browsing the main list, without inspector fields."""
     tracks = []
     albums = {}
+    artists = []
     for index, sec in enumerate(sections):
+        if sec.kind == "mlih":
+            for position, artist in enumerate(sec.inner_sections[0].inner_sections):
+                artists.append({"section": f"s{index}", "index": position,
+                                "title": artist.strings.get("artist_name?", "")})
         if sec.kind == "mlah":
             for album in sec.inner_sections[0].inner_sections:
                 albums[str(album.album_id)] = {
@@ -470,7 +521,7 @@ def overview_data(sections: list[MSDH]) -> dict:
                 value = fields[name]
                 track[name] = mac_epoch_to_dt(value).isoformat() if value else None
             tracks.append(track)
-    return {"tracks": tracks, "albums": albums}
+    return {"tracks": tracks, "albums": albums, "artists": artists}
 
 
 def library_statistics(sections: list[MSDH]) -> dict:
@@ -522,7 +573,11 @@ class Explorer:
 
     def _first_item(self, index: int) -> int | None:
         """Offset of the first mith/miph record of a list section."""
-        offsets = self.itl.inner_sections[index].item_offsets()
+        sec = self.itl.inner_sections[index]
+        if sec.kind == "mlih":
+            records = sec.inner_sections[0].inner_sections
+            return sec.offset + sec.header_len + records[0].offset if records else None
+        offsets = sec.item_offsets()
         return offsets[0] if offsets else None
 
     def _field_range(self, index: int, name: str) -> tuple[int, int] | None:
@@ -629,6 +684,24 @@ class Explorer:
             "track_number": item.fields.get("track_number", 0),
             "fields": self._track_field_values(item, item.values, unknown),
         }
+
+    def artist_detail(self, section: int, position: int) -> dict:
+        sec = self.itl.inner_sections[section]
+        artist = sec.inner_sections[0].inner_sections[position]
+        fields = [
+            {"label": "Magic", "value": "miih", "offset": 0, "length": 4},
+            {"label": "Header length", "value": str(artist.header_len), "offset": 4, "length": 4},
+            {"label": "Record length", "value": str(artist.total_len), "offset": 8, "length": 4},
+            {"label": "Child count", "value": str(artist.child_count), "offset": 12, "length": 4},
+        ]
+        if artist.header_len > 16:
+            fields.append({"label": "Unknown header bytes", "value": f"{artist.header_len - 16} B",
+                           "offset": 16, "length": artist.header_len - 16, "unknown": True})
+        for child in artist.inner_sections:
+            fields.extend(artist_mhoh_fields(child, artist.offset))
+        return {"index": position, "title": artist.strings.get("artist_name?", ""),
+                "offset": sec.offset + sec.header_len + artist.offset,
+                "size": artist.total_len, "fields": fields}
 
     def tracks(self, index: int) -> list[dict]:
         sec = self.itl.inner_sections[index]
@@ -831,6 +904,17 @@ class Explorer:
         if node == "body":
             return "body", 0, len(self.body), None
 
+        artist_match = re.fullmatch(r"s(\d+)-a-(\d+)", node)
+        if artist_match:
+            index, position = map(int, artist_match.groups())
+            if index >= len(self.itl.inner_sections):
+                raise KeyError(node)
+            sec = self.itl.inner_sections[index]
+            if sec.kind != "mlih" or position >= len(sec.inner_sections[0].inner_sections):
+                raise KeyError(node)
+            artist = sec.inner_sections[0].inner_sections[position]
+            return "body", sec.offset + sec.header_len + artist.offset, artist.total_len, sec
+
         track_match = re.fullmatch(r"s(\d+)-t-(\d+)", node)
         if track_match:
             index, position = int(track_match.group(1)), int(track_match.group(2))
@@ -960,6 +1044,17 @@ def create_app(itl_path: str | Path = DEFAULT_ITL) -> FastAPI:
         if index >= len(items):
             raise HTTPException(status_code=404, detail="unknown track")
         return explorer.track_detail(index, items[index])
+
+    @app.get("/api/artists/detail")
+    def api_artist_detail(section: str, index: int = Query(ge=0)) -> dict:
+        match = re.fullmatch(r"s(\d+)", section)
+        if not match or int(match[1]) >= len(explorer.itl.inner_sections):
+            raise HTTPException(status_code=404, detail="unknown section")
+        section_index = int(match[1])
+        sec = explorer.itl.inner_sections[section_index]
+        if sec.kind != "mlih" or index >= len(sec.inner_sections[0].inner_sections):
+            raise HTTPException(status_code=404, detail="unknown artist")
+        return explorer.artist_detail(section_index, index)
 
     @app.get("/api/hex")
     def api_hex(

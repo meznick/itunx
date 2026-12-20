@@ -8,6 +8,8 @@ the Python suite. Run with the app venv interpreter:
 """
 
 import os
+import plistlib
+import struct
 import sys
 import unittest
 from pathlib import Path
@@ -28,7 +30,7 @@ class StatisticsTest(unittest.TestCase):
     def test_overview_empty(self):
         from main import overview_data
 
-        self.assertEqual(overview_data([]), {"tracks": [], "albums": {}})
+        self.assertEqual(overview_data([]), {"tracks": [], "albums": {}, "artists": []})
 
     def test_overview_album_rating_sources(self):
         from main import overview_data
@@ -158,6 +160,59 @@ class WebappEndpointsTest(unittest.TestCase):
                   for a in s.inner_sections[0].inner_sections]
         self.assertEqual({key: a["rating"] for key, a in data["albums"].items()},
                          {str(a.album_id): a.rating for a in albums})
+
+    def test_artist_mhoh_fields_and_plists(self):
+        from main import artist_mhoh_fields
+        from app.sections.mhoh import MHOH
+
+        records = [r for s in self.client.app.state.explorer.itl.inner_sections
+                   if s.kind == "mlih" for r in s.inner_sections[0].inner_sections]
+        count = 0
+        for record in records:
+            for child in record.inner_sections:
+                fields = artist_mhoh_fields(child, record.offset)
+                if child.type == 400:
+                    name = next(f for f in fields if f["label"] == "Artist name")
+                    self.assertEqual(name["value"], child.value)
+                    self.assertEqual(name["offset"], child.data_offset - record.offset)
+                    self.assertEqual(name["length"], child.data_len)
+                if child.type == 402:
+                    count += 1
+                    plist = plistlib.loads(child.raw[child.header_len:])
+                    url = next(f for f in fields if f["label"] == "Artwork URL (in plist)")
+                    self.assertEqual(url["value"], plist["artworkInfo"]["store"]["url"])
+                    self.assertEqual(url["offset"], child.payload_offset - record.offset)
+                    self.assertEqual(url["length"], child.payload_len)
+        self.assertGreater(count, 0)
+        payload = b"<?xml broken"
+        raw = b"mhoh" + struct.pack("<III", 24, 24 + len(payload), 402) + bytes(8) + payload
+        fields = artist_mhoh_fields(MHOH(raw), 0)
+        self.assertTrue(any(f["label"] == "Unparsed plist payload" for f in fields))
+
+    def test_artist_overview_detail_and_hex(self):
+        data = self.client.get("/api/overview").json()
+        explorer = self.client.app.state.explorer
+        expected = [(f"s{i}", j, record, section)
+                    for i, section in enumerate(explorer.itl.inner_sections)
+                    if section.kind == "mlih"
+                    for j, record in enumerate(section.inner_sections[0].inner_sections)]
+        self.assertTrue(expected)
+        for entry, (sid, position, record, section) in zip(data["artists"], expected, strict=True):
+            self.assertEqual(entry, {"section": sid, "index": position,
+                                     "title": record.strings.get("artist_name?", "")})
+        sid, position, record, section = expected[0]
+        detail = self.client.get("/api/artists/detail", params={"section": sid, "index": position})
+        self.assertEqual(detail.status_code, 200)
+        detail = detail.json()
+        self.assertEqual(detail["offset"], section.offset + section.header_len + record.offset)
+        self.assertEqual(detail["size"], record.total_len)
+        for field in detail["fields"]:
+            self.assertLessEqual(field["offset"] + field["length"], record.total_len)
+        raw = self.client.get("/api/hex", params={"node": f"{sid}-a-{position}", "length": 8192}).json()
+        self.assertEqual(bytes.fromhex(raw["bytes"]), record.raw[:8192])
+        for section_id, index in ((sid, len(expected) + 1), ("s99999", 0), ("s0", 0)):
+            self.assertEqual(self.client.get("/api/artists/detail", params={"section": section_id, "index": index}).status_code, 404)
+        self.assertEqual(self.client.get("/api/hex", params={"node": f"{sid}-a-999999"}).status_code, 404)
 
     def test_compact_index_and_detail(self):
         from app import MITH_BY_NAME

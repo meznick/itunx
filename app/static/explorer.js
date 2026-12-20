@@ -3,8 +3,9 @@ import { $, esc, fmt, mountOverview } from "./overview.js";
 const hex = (n, width=8) => "0x" + n.toString(16).toUpperCase().padStart(width,"0");
 const bytes = n => n < 1024 ? n+" B" : n < 1048576 ? (n/1024).toFixed(1)+" KB" : (n/1048576).toFixed(1)+" MB";
 const trackId = (sid, index) => sid+"-t-"+index;
+const artistId = (sid, index) => sid+"-a-"+index;
 const PAGE = 100;
-let summary, sections, selected, query = "", savedTree;
+let summary, sections, artists, selected, query = "", savedTree;
 let expanded = new Set(["file","body"]), limits = new Map();
 const nodes = new Map(), indexes = new Map(), pending = new Set(), failures = new Set();
 
@@ -44,11 +45,11 @@ function buildNodes() {
       start:s.offset,size:s.size,window:Math.max(512,(s.first_record_end||0)+32),
       note:[count,...s.contents].filter(Boolean).join(" · "),groups});
     if (s.first_item_offset==null) continue;
-    const track = s.kind==="mlth";
-    nodes.set(s.id+"-records",{title:track?"Track Records":"Playlist Records",
-      path:"Body / "+s.title,type:track?"mith":"miph",start:s.first_item_offset,
+    const track = s.kind==="mlth", artist = s.kind==="mlih";
+    nodes.set(s.id+"-records",{title:track?"Track Records":artist?"Artist Records":"Playlist Records",
+      path:"Body / "+s.title,type:track?"mith":artist?"miih":"miph",start:s.first_item_offset,
       size:s.first_record_end+s.offset-s.first_item_offset, window:s.first_record_end,
-      note:track?"Expand to browse tracks. Hex shows the first record.":"Playlist properties are not parsed. Hex shows the first record.",
+      note:track?"Expand to browse tracks. Hex shows the first record.":artist?"Expand to browse artists. Hex shows the first record.":"Playlist properties are not parsed. Hex shows the first record.",
       groups:{"Records":info({"Count":fmt(s.item_count),"First header":bytes(s.record_header_len)})}});
   }
 }
@@ -116,7 +117,15 @@ function renderTree() {
       const meta = query ? fmt(tracks?.length||0) : s.item_count==null ? bytes(s.size) : fmt(s.item_count);
       html += treeRow(s.id,2,s.title,meta,!!records);
       if (!records || !expanded.has(s.id)) continue;
-      html += treeRow(rid,3,records.title,"",s.kind==="mlth");
+      html += treeRow(rid,3,records.title,"",s.kind==="mlth" || s.kind==="mlih");
+      if (s.kind==="mlih" && expanded.has(rid)) {
+        const list = artists.filter(a => a.section===s.id);
+        const {start,end} = limits.get(s.id) || {start:0,end:PAGE};
+        if (start) html += `<button class="more" data-earlier="${s.id}">Show previous ${Math.min(start,PAGE)}</button>`;
+        html += list.slice(start,end).map(a => treeRow(artistId(s.id,a.index),4,
+          `${a.index+1}. ${a.title || "Unnamed artist"}`)).join("");
+        if (end<list.length) html += `<button class="more" data-more="${s.id}">Show ${Math.min(PAGE,list.length-end)} more · ${fmt(list.length-end)} left</button>`;
+      }
       if (s.kind==="mlth" && expanded.has(rid)) {
         loadIndex(s.id);
         html += trackRows(s.id,tracks);
@@ -184,6 +193,17 @@ function inspectTrack(t) {
   limits.set(t.section,{start,end:start+PAGE});
   reveal = true;
   selectNode(trackId(t.section,t.index));
+  $("structure").scrollIntoView();
+}
+
+function inspectArtist(artist) {
+  $("query").value = "";
+  search("");
+  for (const id of ["file","body",artist.section,artist.section+"-records"]) expanded.add(id);
+  const start = Math.floor(artist.index/PAGE)*PAGE;
+  limits.set(artist.section,{start,end:start+PAGE});
+  reveal = true;
+  selectNode(artistId(artist.section,artist.index));
   $("structure").scrollIntoView();
 }
 
@@ -335,18 +355,25 @@ async function selectNode(id) {
     button.setAttribute("aria-current","true");
   }
   if (!nodes.has(id)) {
-    const [sid,index] = id.split("-t-");
-    $("selection").textContent = "Loading track…";
+    const isArtist = id.includes("-a-");
+    const [sid,index] = id.split(isArtist ? "-a-" : "-t-");
+    $("selection").textContent = isArtist ? "Loading artist…" : "Loading track…";
     $("properties").replaceChildren();
     $("range").textContent = $("hex").textContent = "";
     try {
-      const t = await getJSON(`/api/tracks/detail?section=${sid}&index=${index}`);
+      const t = await getJSON(`/api/${isArtist ? "artists" : "tracks"}/detail?section=${sid}&index=${index}`);
       if (ticket!==selectionTicket) return;
       const section = nodes.get(sid);
-      nodes.set(id,{title:t.title||"Untitled", path:`Body / ${section.title} / Track Records / #${t.index+1}`,
-        type:"mith", start:t.offset, size:t.size, window:t.size, groups:{"Track properties":t.fields}});
+      const groups = {[isArtist ? "Artist properties" : "Track properties"]:[]};
+      for (const field of t.fields) {
+        const name = field.group || (isArtist ? "Artist properties" : "Track properties");
+        (groups[name] ||= []).push(field);
+      }
+      nodes.set(id,{title:t.title||(isArtist ? "Unnamed artist" : "Untitled"),
+        path:`Body / ${section.title} / ${isArtist ? "Artist" : "Track"} Records / #${t.index+1}`,
+        type:isArtist ? "miih" : "mith", start:t.offset, size:t.size, window:t.size, groups});
     } catch {
-      if (ticket===selectionTicket) $("selection").textContent = "Track unavailable. Select it again to retry.";
+      if (ticket===selectionTicket) $("selection").textContent = (isArtist ? "Artist" : "Track")+" unavailable. Select it again to retry.";
       return;
     }
   }
@@ -361,13 +388,14 @@ async function boot() {
     ]);
     summary = data;
     sections = tree.sections;
+    artists = library.artists;
     buildNodes();
     const {file,header} = summary;
     $("file-meta").innerHTML = `<b>${esc(file.name)}</b> · ${bytes(file.size)} · iTunes ${esc(header.itunes_version)}`;
     const [day,time] = header.update_timestamp.split(" ");
     $("updated").innerHTML = `Last updated <time>${esc(day)}<span class="time"> ${esc(time)}</span></time>`;
     $("updated").title = header.update_timestamp;
-    mountOverview(library,summary,inspectTrack);
+    mountOverview(library,summary,inspectTrack,inspectArtist);
     $("overview-content").hidden = false;
     $("structure").hidden = false;
     await selectNode("header");
