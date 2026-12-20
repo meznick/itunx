@@ -27,10 +27,8 @@ where.
 
 ## structure.md files
 
-Each project part has a short `structure.md` (root, `app/`,
-`app/sections/`, `tools/`, `tests/`, `docs/`) with a file map and agent
-instructions. Use them to cut useless context: read the relevant
-`structure.md` first instead of listing or reading the whole part. They
+Each project part has a short `structure.md` with a file map and agent
+instructions. Use them to cut useless context. They
 are maintained manually only (no generator) — update the matching file by
 hand when files are added/removed or their purpose changes.
 
