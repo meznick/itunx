@@ -6,9 +6,72 @@ from app.sections.miih import MIIH
 
 
 class MIQH(MIIH):
-    """Запись mlqh; неизвестные поля заголовка сохраняются как есть."""
+    """Запись истории очереди воспроизведения; отсутствующие в коротком заголовке поля равны None."""
 
     MAGIC = b"miqh"
+
+    # (имя, смещение, формат); неизвестные значения не интерпретируются.
+    FIELDS = (
+        ("kind", 0x10, "B"), ("kind_high_bytes", 0x11, "3s"),
+        ("unknown_14", 0x14, "I"),
+        ("unknown_18", 0x18, "I"), ("handler_id", 0x1c, "Q"),
+        ("track_pid", 0x24, "Q"), ("group2", 0x2c, "Q"),
+        ("group3", 0x34, "Q"), ("group4", 0x3c, "Q"),
+        ("time_low", 0x44, "I"), ("timestamp", 0x48, "I"),
+        ("source_version", 0x4c, "I"), ("source_marker", 0x50, "4s"),
+        ("source_namespace", 0x54, "4s"), ("flag_58", 0x58, "B"),
+        ("flag_59", 0x59, "B"), ("flag_5a", 0x5a, "B"),
+        ("flag_5b", 0x5b, "B"), ("id_a", 0x5c, "Q"),
+        ("id_b", 0x64, "Q"), ("unknown_6c", 0x6c, "I"),
+        ("unknown_70", 0x70, "B"), ("flag_71", 0x71, "B"),
+        ("unknown_72", 0x72, "2s"), ("unknown_74", 0x74, "I"),
+        ("match_position", 0x78, "I"),
+        ("unknown_7c", 0x7c, "Q"), ("id_c", 0x84, "Q"),
+        ("id_d", 0x8c, "Q"), ("padding", 0x94, "80s"),
+    )
+
+    def __init__(self, raw_data: bytes, offset: int = 0):
+        super().__init__(raw_data, offset)
+        for name, pos, fmt in self.FIELDS:
+            value = (struct.unpack_from("<" + fmt, self.raw_header, pos)[0]
+                     if pos + struct.calcsize(fmt) <= self.header_len else None)
+            setattr(self, name, value)
+
+    @property
+    def time_field(self):
+        """Всё 64-битное поле времени: младшая и старшая части на диске."""
+        if self.time_low is None or self.timestamp is None:
+            return None
+        return self.time_low | (self.timestamp << 32)
+
+    @property
+    def source_descriptor(self):
+        """64-битное поле версии и кода источника в порядке LE."""
+        if self.source_version is None or self.source_marker is None:
+            return None
+        return self.source_version | (int.from_bytes(self.source_marker, "little") << 32)
+
+    @property
+    def queue_flags(self):
+        """Пять байтов единого поля флагов в порядке структуры iTunes."""
+        values = (self.flag_58, self.flag_59, self.flag_5a, self.flag_5b, self.flag_71)
+        return bytes(values) if all(value is not None for value in values) else None
+
+    @property
+    def unknown_44(self):
+        return self.time_low
+
+    @property
+    def unknown_4c(self):
+        return self.source_version
+
+    @property
+    def query_text(self):
+        return next((x.value for x in self.inner_sections if x.type == 702), None)
+
+    @property
+    def match_text(self):
+        return next((x.value for x in self.inner_sections if x.type == 703), None)
 
 
 class MLQH(BaseSection):
@@ -26,6 +89,12 @@ class MLQH(BaseSection):
         )
         if not 20 <= self.header_len <= len(self.raw):
             raise ValueError("mlqh header length out of bounds")
+        self.unknown_14 = struct.unpack_from("<I", self.raw, 20)[0] if self.header_len >= 24 else None
+        self.flag_18 = self.raw[0x18] if self.header_len > 0x18 else None
+        self.flag_19 = self.raw[0x19] if self.header_len > 0x19 else None
+        self.unknown_1a = self.raw[0x1a:0x1c] if self.header_len >= 0x1c else None
+        self.kind = self.raw[28:32] if self.header_len >= 32 else None
+        self.padding = self.raw[0x20:self.header_len] if self.header_len > 0x20 else b""
         self.inner_sections = []
         off = self.header_len
         while off + 16 <= len(self.raw):
@@ -100,7 +169,8 @@ def parse_play_filter(data: bytes) -> dict:
         result = {"length": len(value), "hex": value.hex()}
         if len(value) >= 8 and value[:4] in (b"pqfs", b"pfeh"):
             result.update(magic=value[:4].decode("ascii"),
-                          declared_length=struct.unpack_from(">I", value, 4)[0])
+                          prefix=value[4:6].hex(),
+                          declared_length=struct.unpack_from(">H", value, 6)[0])
             if value[:4] == b"pfeh" and len(value) >= 22:
                 count = struct.unpack_from("<H", value, 20)[0]
                 end = 22 + count * 2

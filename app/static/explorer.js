@@ -47,7 +47,7 @@ function buildNodes() {
       note:[count,...s.contents].filter(Boolean).join(" · "),groups});
     if (s.first_item_offset==null) continue;
     const track = s.kind==="mlth", artist = s.kind==="mlih", queryList = s.kind==="mlqh";
-    nodes.set(s.id+"-records",{title:track?"Track Records":artist?"Artist Records":queryList?"miqh Records":"Playlist Records",
+    nodes.set(s.id+"-records",{title:track?"Track Records":artist?"Artist Records":queryList?"Play Queue History":"Playlist Records",
       path:"Body / "+s.title,type:track?"mith":artist?"miih":queryList?"miqh":"miph",start:s.first_item_offset,
       size:s.first_record_end+s.offset-s.first_item_offset, window:s.first_record_end,
       note:track?"Expand to browse tracks. Hex shows the first record.":artist?"Expand to browse artists. Hex shows the first record.":queryList?"Expand to browse records. Hex shows the first record.":"Playlist properties are not parsed. Hex shows the first record.",
@@ -135,7 +135,7 @@ function renderTree() {
         else {
           const {start,end} = limits.get(s.id) || {start:0,end:PAGE};
           if (start) html += `<button class="more" data-earlier="${s.id}">Show previous ${Math.min(start,PAGE)}</button>`;
-          html += list.slice(start,end).map(r => treeRow(queryId(s.id,r.index),4,`${r.index+1}. ${r.title || "Unnamed record"}`)).join("");
+          html += list.slice(start,end).map(r => treeRow(queryId(s.id,r.index),4,`${r.index+1}. ${r.title || "Empty query"}`)).join("");
           if (end<list.length) html += `<button class="more" data-more="${s.id}">Show ${Math.min(PAGE,list.length-end)} more · ${fmt(list.length-end)} left</button>`;
         }
       }
@@ -260,16 +260,19 @@ function renderInspector(node) {
     ${copyButton(hex(node.start))}</span><span>${fmt(node.size)} B</span></div>`;
   fields = [];
   const unknown = [];
+  const padding = [];
   let html = node.note ? `<p class="muted">${esc(node.note)}</p>` : "";
   for (const [title,group] of Object.entries(node.groups)) {
     const known = [];
     for (const f of group) {
-      if (f.unknown || f.label.startsWith("Unknown")) unknown.push(f);
+      if (f.padding) padding.push(f);
+      else if (f.unknown || f.label.startsWith("Unknown")) unknown.push(f);
       else known.push(f);
     }
     if (known.length) html += `<h4>${esc(title)}</h4>`+fieldTable(known);
   }
   if (unknown.length) html += `<details><summary>Unknown fields (${unknown.length})</summary>${fieldTable(unknown)}</details>`;
+  if (padding.length) html += `<details><summary>Padding (${padding.length})</summary>${fieldTable(padding)}</details>`;
   $("properties").innerHTML = html;
   $("properties").scrollTop = 0;
 }

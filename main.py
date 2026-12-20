@@ -120,7 +120,7 @@ SECTION_CONTENTS = {
         "Membership entries and smart-playlist criteria",
         "miph layout not parsed yet",
     ],
-    "mlqh": ["Play-filter plist and miqh records", "Purpose of records is unknown"],
+    "mlqh": ["Play queue history and query filter state"],
     "stsh": ["Unexplored section"],
     "mlsh": ["Unexplored section"],
     "mlrh": ["Unexplored section"],
@@ -470,7 +470,7 @@ def artist_mhoh_fields(child, artist_offset: int) -> list[dict]:
         add("Encoding", str(child.encoding), payload, 4)
         add("Text byte length", str(child.data_len), payload + 4, 4)
         add("Text header bytes", "8 B", payload + 8, 8, True)
-        label = {400: "Artist name", 401: "Artist string"}.get(child.type, "Text")
+        label = {400: "Artist name", 401: "Artist string", 702: "Search query", 703: "Matched artist and album"}.get(child.type, "Text")
         add(label, child.value, child.data_offset - artist_offset, child.data_len)
     elif child.type in (402, 700):
         try:
@@ -725,12 +725,36 @@ class Explorer:
             {"label": "Record length", "value": str(record.total_len), "offset": 8, "length": 4},
             {"label": "Child count", "value": str(record.child_count), "offset": 12, "length": 4},
         ]
-        if record.header_len > 16:
-            fields.append({"label": "Unknown header bytes", "value": f"{record.header_len - 16} B",
-                           "offset": 16, "length": record.header_len - 16, "unknown": True})
+        import struct
+        labels = {"kind": "Item kind", "handler_id": "Handler ID", "track_pid": "Matched track PID",
+                  "time_low": "Time field · low 32 bits", "timestamp": "Time field · seconds since 1904",
+                  "source_version": "Source descriptor · version", "source_marker": "Source descriptor · fourcc (on disk)",
+                  "source_namespace": "Source descriptor · companion", "match_position": "Match position",
+                  "flag_58": "Queue flag 1/5", "flag_59": "Queue flag 2/5",
+                  "flag_5a": "Queue flag 3/5", "flag_5b": "Queue flag 4/5",
+                  "flag_71": "Queue flag 5/5",
+                  "unknown_14": "Flag +0x14 (unknown meaning)",
+                  "unknown_18": "Flag +0x18 (unknown meaning)",
+                  "group2": "Handler ID part 2", "group3": "ID group 3 (unknown)",
+                  "group4": "ID group 4 (unknown)", "kind_high_bytes": "Kind high bytes",
+                  "unknown_70": "Byte +0x70", "unknown_72": "Bytes +0x72",
+                  "unknown_74": "Word +0x74", "padding": "Padding +0x94"}
+        for name, off, fmt in record.FIELDS:
+            value = getattr(record, name)
+            if value is None:
+                continue
+            if isinstance(value, bytes):
+                value = (value.decode("ascii", "replace") if name in ("source_marker", "source_namespace")
+                         else value.hex(" "))
+            elif fmt == "Q":
+                value = f"0x{value:016X}"
+            fields.append({"label": labels.get(name, name.replace("_", " ")), "value": str(value),
+                           "offset": off, "length": struct.calcsize(fmt),
+                           "unknown": name.startswith(("unknown", "id_", "flag")) or name in ("group3", "group4", "kind_high_bytes"),
+                           "padding": name == "padding"})
         for child in record.inner_sections:
             fields.extend(artist_mhoh_fields(child, record.offset))
-        return {"index": position, "title": record.strings.get("display_title?", "") or record.strings.get("track_title?", ""),
+        return {"index": position, "title": record.query_text or record.match_text or "",
                 "offset": sec.offset + sec.header_len + record.offset,
                 "size": record.total_len, "fields": fields}
 
@@ -855,9 +879,23 @@ class Explorer:
                                          ("Metadata count", str(block.child_count), 12),
                                          ("Record count", str(block.item_count), 16)):
                     fields.append({"name": name, "value": value, "first_offset": sec.offset + base + off, "first_length": 4})
-                if block.header_len > 20:
-                    fields.append({"name": "Unknown header bytes", "value": f"{block.header_len - 20} B", "unknown": True,
-                                   "first_offset": sec.offset + base + 20, "first_length": block.header_len - 20})
+                if block.unknown_14 is not None:
+                    fields.append({"name": "Unknown +0x14", "value": str(block.unknown_14), "unknown": True,
+                                   "first_offset": sec.offset + base + 20, "first_length": 4})
+                for name, value, off, length in (
+                    ("Flag +0x18 (unknown meaning)", block.flag_18, 24, 1),
+                    ("Flag +0x19 (unknown meaning)", block.flag_19, 25, 1),
+                    ("Bytes +0x1A", block.unknown_1a, 26, 2),
+                ):
+                    if value is not None:
+                        fields.append({"name": name, "value": value.hex(" ") if isinstance(value, bytes) else str(value),
+                                       "unknown": True, "first_offset": sec.offset + base + off, "first_length": length})
+                if block.kind is not None:
+                    fields.append({"name": "Handler kind", "value": block.kind.decode("ascii", "replace"),
+                                   "first_offset": sec.offset + base + 28, "first_length": 4})
+                if block.padding:
+                    fields.append({"name": "Padding +0x20", "value": block.padding.hex(" "), "padding": True,
+                                   "first_offset": sec.offset + base + 32, "first_length": len(block.padding)})
                 for child in block.inner_sections:
                     if isinstance(child, MHOH):
                         for entry in artist_mhoh_fields(child, 0):
@@ -1140,8 +1178,7 @@ def create_app(itl_path: str | Path = DEFAULT_ITL) -> FastAPI:
     @app.get("/api/mlqh/index")
     def api_mlqh_index(section: str) -> dict:
         records = explorer.query_records(query_section(section))
-        return {"records": [{"index": i, "title": r.strings.get("display_title?", "") or
-                             r.strings.get("track_title?", "")} for i, r in enumerate(records)]}
+        return {"records": [{"index": i, "title": r.query_text or r.match_text or ""} for i, r in enumerate(records)]}
 
     @app.get("/api/mlqh/detail")
     def api_mlqh_detail(section: str, index: int = Query(ge=0)) -> dict:

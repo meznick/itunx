@@ -96,7 +96,7 @@ flowchart TB
 - **`miph`** (`mlph`, `hlen=3500`) — запись плейлиста: `mtph` (84 B на
   члена) и `mhoh` лежат внутри payload; парсер `miph` не разбирает и держит
   байты непрозрачными.
-- **`mlqh`** (`header_len=112`) — `mhoh` type 700 (plist с
+- **`mlqh`** (`header_len=112`) — состояние `PlayQueueManager`, `mhoh` type 700 (plist с
   `play-filter-info`) + записи `miqh` (`hlen=0xE4`), каждая с парой
   `mhoh` 702/703 (UTF-16 текст).
 - **`mlsh`** (`header_len=44`) — `msph` (`header_len=48`), внутри `mhoh`

@@ -27,6 +27,37 @@ except ImportError:  # pragma: no cover - depends on the interpreter
 
 
 @unittest.skipUnless(TestClient, "fastapi is not installed")
+class QueryDetailTest(unittest.TestCase):
+    def test_header_ranges_and_raw_values(self):
+        from app.sections.mlqh import MIQH
+        from main import Explorer
+
+        raw = bytearray(228)
+        raw[:4] = b"miqh"
+        struct.pack_into("<III", raw, 4, 228, 228, 0)
+        raw[0x11:0x14] = b"\x01\x02\x03"
+        raw[0x70:0x78] = b"\x11\x01\x22\x33\x44\x55\x66\x77"
+        raw[0x94] = 0x99
+        record = MIQH(bytes(raw), 112)
+        section = SimpleNamespace(offset=1000, header_len=96,
+                                  inner_sections=[SimpleNamespace(inner_sections=[record])])
+        explorer = Explorer.__new__(Explorer)
+        explorer.itl = SimpleNamespace(inner_sections=[section])
+        detail = explorer.query_detail(0, 0)
+        fields = {field["label"]: field for field in detail["fields"]}
+        self.assertEqual((fields["Kind high bytes"]["value"], fields["Kind high bytes"]["offset"]),
+                         ("01 02 03", 0x11))
+        self.assertEqual((fields["Bytes +0x72"]["value"], fields["Bytes +0x72"]["length"]),
+                         ("22 33", 2))
+        self.assertEqual(fields["Padding +0x94"]["length"], 80)
+        self.assertTrue(fields["Padding +0x94"]["padding"])
+        self.assertFalse(fields["Handler ID part 2"]["unknown"])
+        self.assertEqual(fields["Time field · low 32 bits"]["offset"], 0x44)
+        self.assertEqual(fields["Source descriptor · version"]["offset"], 0x4c)
+        self.assertEqual(detail["offset"], 1208)
+
+
+@unittest.skipUnless(TestClient, "fastapi is not installed")
 class StatisticsTest(unittest.TestCase):
     def test_overview_empty(self):
         from main import overview_data

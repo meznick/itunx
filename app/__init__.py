@@ -93,8 +93,8 @@ MHOH_TYPES = {
     401: "artist_string?",
     # Запись mhgh (24-байтовый заголовок): имя библиотеки (гипотеза).
     508: "library_name?",
-    702: "track_title?",
-    703: "display_title?",
+    702: "query_text",
+    703: "match_text",
 }
 
 # mhoh types whose payload follows the known encoding/length/text layout

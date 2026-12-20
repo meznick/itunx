@@ -1283,6 +1283,47 @@ class MLIHTests(unittest.TestCase):
 
 
 class MLQHTests(unittest.TestCase):
+    def test_history_header_fields(self):
+        from app.sections.mlqh import MIQH, MLQH
+        header = bytearray(228)
+        header[:4] = b"miqh"
+        struct.pack_into("<III", header, 4, 228, 228, 0)
+        struct.pack_into("<Q", header, 0x24, 0x123456789ABCDEF0)
+        struct.pack_into("<I", header, 0x48, 12345)
+        header[0x11:0x14] = b"\x01\x02\x03"
+        struct.pack_into("<II", header, 0x14, 1, 3)
+        struct.pack_into("<I", header, 0x44, 0x12345678)
+        struct.pack_into("<I", header, 0x4c, 1)
+        header[0x58:0x5c] = b"\x05\x06\x07\x08"
+        header[0x50:0x54] = b"ELIF"
+        header[0x70:0x78] = b"\x11\x01\x22\x33\x44\x55\x66\x77"
+        header[0x94] = 0x99
+        struct.pack_into("<I", header, 0x78, 17)
+        record = MIQH(bytes(header))
+        self.assertEqual((record.track_pid, record.timestamp, record.source_marker, record.match_position),
+                         (0x123456789ABCDEF0, 12345, b"ELIF", 17))
+        self.assertEqual((record.kind_high_bytes, record.unknown_14, record.unknown_18),
+                         (b"\x01\x02\x03", 1, 3))
+        self.assertEqual((record.unknown_70, record.flag_71, record.unknown_72, record.unknown_74),
+                         (0x11, 1, b"\x22\x33", 0x77665544))
+        self.assertEqual(record.time_field, (12345 << 32) | 0x12345678)
+        self.assertEqual(record.source_descriptor, (int.from_bytes(b"ELIF", "little") << 32) | 1)
+        self.assertEqual(record.queue_flags, b"\x05\x06\x07\x08\x01")
+        self.assertEqual(record.padding[0], 0x99)
+        self.assertEqual(record.dump, bytes(header))
+        block_header = bytearray(112)
+        block_header[:4] = b"mlqh"
+        struct.pack_into("<IIIIII", block_header, 4, 112, 0, 0, 1, 42, 0)
+        block_header[24:28] = b"\x01\x02\x03\x04"
+        block_header[28:32] = b"mbla"
+        block_header[32] = 0xAA
+        block = MLQH(bytes(block_header) + bytes(header))
+        self.assertEqual((block.unknown_14, block.kind), (42, b"mbla"))
+        self.assertEqual((block.flag_18, block.flag_19, block.unknown_1a, block.padding[0]),
+                         (1, 2, b"\x03\x04", 0xAA))
+        block.verify()
+        self.assertEqual(block.dump, bytes(block_header) + bytes(header))
+
     def test_records_roundtrip_and_validation(self):
         from app.sections.mlqh import MLQH, MIQH
         text = 'Песня'.encode('utf-16-le')
@@ -1295,6 +1336,9 @@ class MLQHTests(unittest.TestCase):
         block = sec.inner_sections[0]
         self.assertIsInstance(block, MLQH)
         self.assertIsInstance(block.inner_sections[1], MIQH)
+        self.assertIsNone(block.inner_sections[1].time_field)
+        self.assertIsNone(block.inner_sections[1].source_descriptor)
+        self.assertIsNone(block.inner_sections[1].queue_flags)
         self.assertEqual(block.inner_sections[1].inner_sections[0].value, 'Песня')
         self.assertEqual(block.dump, payload)
         sec.verify()
@@ -1330,6 +1374,15 @@ class PlayFilterTests(unittest.TestCase):
         nested = result["criteria"]["parsed"]["rules"][0]["nested"]
         self.assertEqual(nested["rules"][0]["field"], "0x0000004D")
         self.assertEqual(nested["rules"][0]["payload_hex"], "616263")
+
+    def test_blob_envelope_is_two_u16_values(self):
+        import plistlib
+        from app.sections.mlqh import parse_play_filter
+        blob = b"pqfs" + b"\x12\x34\x01\x28" + bytes(8)
+        result = parse_play_filter(plistlib.dumps({"header": blob}))["header"]
+        self.assertEqual(result["prefix"], "1234")
+        self.assertEqual(result["declared_length"], 296)
+        self.assertEqual(result["hex"], blob.hex())
 
     def test_invalid_criteria_preserves_bytes(self):
         import plistlib
