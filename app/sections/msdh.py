@@ -7,6 +7,7 @@ from app.sections.mhgh import MHGH
 from app.sections.mith import MITH
 from app.sections.mfdh import MFDH
 from app.sections.mlah import MLAH
+from app.sections.mlih import MLIH
 from app.sections.raw import Raw
 
 if TYPE_CHECKING:
@@ -61,6 +62,8 @@ class MSDH(BaseSection):
             self._inner_sections = [MHGH(payload)]
         elif self.subtype == 9:
             self._inner_sections = [MLAH(payload)]
+        elif self.subtype == 11:
+            self._inner_sections = [MLIH(payload)]
         else:
             self._inner_sections = [Raw(payload)]
 
@@ -161,7 +164,7 @@ class MSDH(BaseSection):
 
         Сериализованный размер должен совпадать с total_len.
         Для mfdh-ребёнка нужны общий заголовок библиотеки и
-        длина тела для перекрёстных проверок; mhgh, mlah и Raw
+        длина тела для перекрёстных проверок; mhgh, mlah, mlih и Raw
         проверяются без контекста.
 
         :raises: ValueError

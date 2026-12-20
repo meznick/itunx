@@ -50,11 +50,17 @@ function groupTracks(tracks,key,albums) {
   });
 }
 
-export function buildLibrary({tracks,albums}) {
+export function buildLibrary({tracks,albums,artists}) {
+  const groups = new Map(groupTracks(tracks,"artist").map(g => [g.title,g]));
+  const records = artists.map(artist => ({
+    ...(groups.get(artist.title) || {tracks:[],play_count:0,played:0,date_added:"",
+      albumIds:new Set(),rated:0,rating:0}),
+    ...artist, title:artist.title || "Unnamed artist",
+  }));
   return {
     Tracks:tracks,
     Albums:groupTracks(tracks,"album_id",albums),
-    Artists:groupTracks(tracks,"artist"),
+    Artists:records,
     Genres:groupTracks(tracks,"genre"),
   };
 }
@@ -89,7 +95,8 @@ const rankings = {
     {label:"Unfinished", include:unfinished, sort:byPlays, value:g => g.played+" / "+g.tracks.length+" played"},
     {label:"All Albums",sort:byName,value:plays.value}],
   Artists:[plays, size, {label:"Most Albums", sort:(a,b) => b.albumIds.size-a.albumIds.size,
-    value:g => count(g.albumIds.size,"album")}, highest, never],
+    value:g => count(g.albumIds.size,"album")}, highest, never,
+    {label:"All Artists",sort:byName,value:plays.value}],
   Genres:[plays,size],
 };
 
@@ -129,7 +136,7 @@ function rail(n,total,neutral=false) {
   return `<span class="track ${neutral?"neutral":""}"><i style="width:${percent(n,total)}"></i></span>`;
 }
 
-export function mountOverview(data,{header,statistics},inspectTrack) {
+export function mountOverview(data,{header,statistics},inspectTrack,inspectArtist) {
   const library = buildLibrary(data);
   const {Tracks:tracks,Albums:albums,Artists:artists,Genres:genres} = library;
   const tabs = [...Object.keys(library),"Playlists"];
@@ -337,6 +344,10 @@ export function mountOverview(data,{header,statistics},inspectTrack) {
     }
     if (row!==undefined) {
       const item = rows[row];
+      if (tab==="Artists" && !view.group && item.section!==undefined) {
+        inspectArtist(item);
+        return;
+      }
       drill(item.tracks ? {group:item} : {track:item});
       return;
     }

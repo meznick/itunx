@@ -36,6 +36,8 @@ from app.sections.mhoh import MHOH
 from app.sections.miah import MIAH
 from app.sections.mith import MITH
 from app.sections.mlah import MLAH
+from app.sections.mlih import MLIH
+from app.sections.miih import MIIH
 from app.sections.msdh import MSDH
 from app.sections.raw import Raw
 from app.utils import mac_epoch_to_dt
@@ -1190,6 +1192,64 @@ class LiveLibraryTests(unittest.TestCase):
 
         raw = self.lib.body[element.data_offset:element.data_offset + element.data_len]
         self.assertEqual(raw.decode(codec), track.values["name"])
+
+
+class MLIHTests(unittest.TestCase):
+    @staticmethod
+    def record(children=b"", count=0):
+        head = bytearray(100)
+        head[:4] = b"miih"
+        struct.pack_into("<III", head, 4, len(head), len(head) + len(children), count)
+        head[30] = 123
+        return bytes(head) + children
+
+    @staticmethod
+    def payload(records=b"", count=0):
+        return b"mlih" + struct.pack("<III", 16, count, 0) + records
+
+    def test_parsing_roundtrip_and_edits(self):
+        children = make_mhoh(400, "Artist") + make_mhoh(401, "Sort") + make_mhoh(402)
+        payload = self.payload(self.record(children, 3), 1)
+        sec = MSDH(make_msdh(11, payload), 1000)
+        block = sec.inner_sections[0]
+        self.assertIsInstance(block, MLIH)
+        rec = block.inner_sections[0]
+        self.assertIsInstance(rec, MIIH)
+        self.assertEqual(rec.strings, {"artist_name?": "Artist", "artist_string?": "Sort"})
+        self.assertEqual(rec.unknown[0][0], 402)
+        self.assertEqual(rec.offset, 16)
+        self.assertEqual(rec.inner_sections[0].offset, 116)
+        sec.verify()
+        self.assertEqual(block.dump, payload)
+        block.unknown_0C = 7
+        self.assertEqual(struct.unpack_from('<I', block.dump, 12)[0], 7)
+        self.assertEqual(block.dump[16 + 30], 123)
+
+    def test_empty_and_invalid(self):
+        MLIH(self.payload()).verify()
+        for data in (b'bad!', b'xxxx' + self.payload()[4:], self.payload() + b'x'):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                MLIH(data).verify()
+        with self.assertRaises(ValueError):
+            MLIH(self.payload(self.record(), 2)).verify()
+        with self.assertRaises(ValueError):
+            MLIH(self.payload(self.record(count=1), 1)).verify()
+        broken = bytearray(self.record(make_mhoh(400, 'a'), 1))
+        struct.pack_into('<I', broken, 108, 99999)
+        with self.assertRaises(ValueError):
+            MLIH(self.payload(bytes(broken), 1))
+
+    @unittest.skipUnless(os.environ.get('ITL_TEST_PATH'), 'ITL_TEST_PATH not set')
+    def test_reference_library(self):
+        with open(os.environ['ITL_TEST_PATH'], 'rb') as source:
+            lib = ITL(source.read())
+        sec = next(s for s in lib.inner_sections if s.subtype == 11)
+        block = sec.inner_sections[0]
+        self.assertEqual(block.item_count, lib.header.artist_count)
+        self.assertEqual(block.item_count, len(block.inner_sections))
+        sec.verify()
+        self.assertEqual(block.dump, block.raw)
+        self.assertTrue(all(rec.child_count == len(rec.inner_sections) for rec in block.inner_sections))
 
 
 if __name__ == "__main__":
