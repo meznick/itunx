@@ -41,6 +41,8 @@ if str(ROOT) not in sys.path:
 
 from app.sections.mith import MITH
 from app.sections.mlth import MLTH
+from app.sections.mlqh import MIQH, parse_play_filter
+from app.sections.mhoh import MHOH
 
 if TYPE_CHECKING:
     from app.sections.msdh import MSDH
@@ -73,6 +75,7 @@ COUNT_LABELS = {
     ("mlth", 13): "purchased items",
     ("mlah", None): "albums",
     ("mlih", None): "artists",
+    ("mlqh", None): "records",
     ("mlph", 2): "playlists",
     ("mlph", 14): "items",
 }
@@ -117,7 +120,7 @@ SECTION_CONTENTS = {
         "Membership entries and smart-playlist criteria",
         "miph layout not parsed yet",
     ],
-    "mlqh": ["Unexplored section"],
+    "mlqh": ["Play-filter plist and miqh records", "Purpose of records is unknown"],
     "stsh": ["Unexplored section"],
     "mlsh": ["Unexplored section"],
     "mlrh": ["Unexplored section"],
@@ -469,13 +472,15 @@ def artist_mhoh_fields(child, artist_offset: int) -> list[dict]:
         add("Text header bytes", "8 B", payload + 8, 8, True)
         label = {400: "Artist name", 401: "Artist string"}.get(child.type, "Text")
         add(label, child.value, child.data_offset - artist_offset, child.data_len)
-    elif child.type == 402:
+    elif child.type in (402, 700):
         try:
-            plist = plistlib.loads(child.raw[child.header_len:])
+            plist = (parse_play_filter(child.raw[child.header_len:]) if child.type == 700
+                     else plistlib.loads(child.raw[child.header_len:]))
         except (ValueError, TypeError, OverflowError, plistlib.InvalidFileException, ExpatError):
             add("Unparsed plist payload", f"{child.payload_len} B", payload, child.payload_len, True)
         else:
-            add("Property list", json.dumps(plist, ensure_ascii=False, default=str),
+            add("Decoded property list" if child.type == 700 else "Property list",
+                json.dumps(plist, ensure_ascii=False, default=str),
                 payload, child.payload_len)
             if isinstance(plist, dict):
                 artwork = plist.get("artworkInfo")
@@ -571,6 +576,9 @@ class Explorer:
     def _first_item(self, index: int) -> int | None:
         """Offset of the first mith/miph record of a list section."""
         sec = self.itl.inner_sections[index]
+        if sec.kind == "mlqh":
+            records = [r for r in sec.inner_sections[0].inner_sections if isinstance(r, MIQH)]
+            return sec.offset + sec.header_len + records[0].offset if records else None
         if sec.kind == "mlih":
             records = sec.inner_sections[0].inner_sections
             return sec.offset + sec.header_len + records[0].offset if records else None
@@ -704,6 +712,28 @@ class Explorer:
                 "offset": sec.offset + sec.header_len + artist.offset,
                 "size": artist.total_len, "fields": fields}
 
+    def query_records(self, section: int) -> list[MIQH]:
+        return [r for r in self.itl.inner_sections[section].inner_sections[0].inner_sections
+                if isinstance(r, MIQH)]
+
+    def query_detail(self, section: int, position: int) -> dict:
+        sec = self.itl.inner_sections[section]
+        record = self.query_records(section)[position]
+        fields = [
+            {"label": "Magic", "value": "miqh", "offset": 0, "length": 4},
+            {"label": "Header length", "value": str(record.header_len), "offset": 4, "length": 4},
+            {"label": "Record length", "value": str(record.total_len), "offset": 8, "length": 4},
+            {"label": "Child count", "value": str(record.child_count), "offset": 12, "length": 4},
+        ]
+        if record.header_len > 16:
+            fields.append({"label": "Unknown header bytes", "value": f"{record.header_len - 16} B",
+                           "offset": 16, "length": record.header_len - 16, "unknown": True})
+        for child in record.inner_sections:
+            fields.extend(artist_mhoh_fields(child, record.offset))
+        return {"index": position, "title": record.strings.get("display_title?", "") or record.strings.get("track_title?", ""),
+                "offset": sec.offset + sec.header_len + record.offset,
+                "size": record.total_len, "fields": fields}
+
     def tracks(self, index: int) -> list[dict]:
         sec = self.itl.inner_sections[index]
         if sec.kind != "mlth":
@@ -784,7 +814,7 @@ class Explorer:
         for index, sec in enumerate(self.itl.inner_sections):
             category = CATEGORIES.get(sec.kind, "other")
             item_count = None
-            if sec.kind in ("mlth", "mlah", "mlih"):
+            if sec.kind in ("mlth", "mlah", "mlih", "mlqh"):
                 item_count = sec.inner_sections[0].item_count
             elif sec.kind == "mlph" and sec.child is not None:
                 item_count = struct.unpack_from("<I", sec.inner_sections[0].raw, 8)[0]
@@ -817,6 +847,22 @@ class Explorer:
                     if rng is not None:
                         field["first_offset"], field["first_length"] = rng
                     fields.append(field)
+            elif sec.kind == "mlqh":
+                block = sec.inner_sections[0]
+                base = sec.header_len
+                for name, value, off in (("Magic", "mlqh", 0), ("Header length", str(block.header_len), 4),
+                                         ("Unknown +0x08", str(block.unknown_08), 8),
+                                         ("Metadata count", str(block.child_count), 12),
+                                         ("Record count", str(block.item_count), 16)):
+                    fields.append({"name": name, "value": value, "first_offset": sec.offset + base + off, "first_length": 4})
+                if block.header_len > 20:
+                    fields.append({"name": "Unknown header bytes", "value": f"{block.header_len - 20} B", "unknown": True,
+                                   "first_offset": sec.offset + base + 20, "first_length": block.header_len - 20})
+                for child in block.inner_sections:
+                    if isinstance(child, MHOH):
+                        for entry in artist_mhoh_fields(child, 0):
+                            fields.append({**entry, "name": entry["label"], "first_offset": sec.offset + base + entry["offset"],
+                                           "first_length": entry["length"]})
             elif sec.kind == "mfdh" and len(sec.inner_sections) > 0:
                 mfdh = sec.inner_sections[0]
                 for entry in build_mfdh_fields(mfdh):
@@ -910,6 +956,20 @@ class Explorer:
             return "file", 0, self.header.header_len, None
         if node == "body":
             return "body", 0, len(self.body), None
+
+        query_match = re.fullmatch(r"s(\d+)-q-(\d+)", node)
+        if query_match:
+            index, position = map(int, query_match.groups())
+            if index >= len(self.itl.inner_sections):
+                raise KeyError(node)
+            sec = self.itl.inner_sections[index]
+            if sec.kind != "mlqh":
+                raise KeyError(node)
+            records = self.query_records(index)
+            if position >= len(records):
+                raise KeyError(node)
+            record = records[position]
+            return "body", sec.offset + sec.header_len + record.offset, record.total_len, sec
 
         artist_match = re.fullmatch(r"s(\d+)-a-(\d+)", node)
         if artist_match:
@@ -1067,6 +1127,28 @@ def create_app(itl_path: str | Path = DEFAULT_ITL) -> FastAPI:
         if sec.kind != "mlih" or index >= len(sec.inner_sections[0].inner_sections):
             raise HTTPException(status_code=404, detail="unknown artist")
         return explorer.artist_detail(section_index, index)
+
+    def query_section(section: str) -> int:
+        match = re.fullmatch(r"s(\d+)", section)
+        if not match or int(match[1]) >= len(explorer.itl.inner_sections):
+            raise HTTPException(status_code=404, detail="unknown section")
+        index = int(match[1])
+        if explorer.itl.inner_sections[index].kind != "mlqh":
+            raise HTTPException(status_code=404, detail="unknown section")
+        return index
+
+    @app.get("/api/mlqh/index")
+    def api_mlqh_index(section: str) -> dict:
+        records = explorer.query_records(query_section(section))
+        return {"records": [{"index": i, "title": r.strings.get("display_title?", "") or
+                             r.strings.get("track_title?", "")} for i, r in enumerate(records)]}
+
+    @app.get("/api/mlqh/detail")
+    def api_mlqh_detail(section: str, index: int = Query(ge=0)) -> dict:
+        section_index = query_section(section)
+        if index >= len(explorer.query_records(section_index)):
+            raise HTTPException(status_code=404, detail="unknown record")
+        return explorer.query_detail(section_index, index)
 
     @app.get("/api/hex")
     def api_hex(

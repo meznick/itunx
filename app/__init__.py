@@ -93,6 +93,8 @@ MHOH_TYPES = {
     401: "artist_string?",
     # Запись mhgh (24-байтовый заголовок): имя библиотеки (гипотеза).
     508: "library_name?",
+    702: "track_title?",
+    703: "display_title?",
 }
 
 # mhoh types whose payload follows the known encoding/length/text layout
@@ -102,7 +104,7 @@ MHOH_TYPES = {
 # trusting it can read gigabytes past the record (the type-56 leak fixed
 # 2026-12-08).
 TEXT_MHOH_TYPES = frozenset(
-    {2, 3, 4, 5, 8, 11, 12, 13, 14, 27, 30, 31, 32, 300, 301, 302, 400, 401, 508}
+    {2, 3, 4, 5, 8, 11, 12, 13, 14, 27, 30, 31, 32, 300, 301, 302, 400, 401, 508, 702, 703}
 )
 
 TEXT_ENCODINGS = {1: "utf-16-le", 3: "utf-8"}

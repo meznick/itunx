@@ -1281,5 +1281,64 @@ class MLIHTests(unittest.TestCase):
         self.assertTrue(all(rec.child_count == len(rec.inner_sections) for rec in block.inner_sections))
 
 
+
+class MLQHTests(unittest.TestCase):
+    def test_records_roundtrip_and_validation(self):
+        from app.sections.mlqh import MLQH, MIQH
+        text = 'Песня'.encode('utf-16-le')
+        child = (b'mhoh' + struct.pack('<III', 24, 40 + len(text), 702)
+                 + bytes(8) + struct.pack('<II', 1, len(text)) + bytes(8) + text)
+        record = b'miqh' + struct.pack('<III', 16, 16 + len(child), 1) + child
+        meta = b'mhoh' + struct.pack('<III', 16, 19, 700) + b'xml'
+        payload = b'mlqh' + struct.pack('<IIII', 20, 0, 1, 1) + meta + record
+        sec = MSDH(make_msdh(20, payload), 0)
+        block = sec.inner_sections[0]
+        self.assertIsInstance(block, MLQH)
+        self.assertIsInstance(block.inner_sections[1], MIQH)
+        self.assertEqual(block.inner_sections[1].inner_sections[0].value, 'Песня')
+        self.assertEqual(block.dump, payload)
+        sec.verify()
+        block.item_count = 2
+        with self.assertRaises(ValueError):
+            sec.verify()
+
+    def test_rejects_record_overrun(self):
+        payload = b'mlqh' + struct.pack('<IIII', 20, 0, 0, 1)
+        payload += b'miqh' + struct.pack('<III', 16, 100, 0)
+        with self.assertRaises(ValueError):
+            MSDH(make_msdh(20, payload), 0)
+
+
+class PlayFilterTests(unittest.TestCase):
+    def test_decodes_plist_and_nested_rules(self):
+        import plistlib
+        from app.sections.mlqh import parse_play_filter
+
+        def slst(rules):
+            header = b"SLst" + struct.pack(">III", 0x10001, len(rules), 0) + bytes(120)
+            return header + b"".join(rules)
+
+        def rule(field, payload):
+            return struct.pack(">II", field, 1) + bytes(44) + struct.pack(">I", len(payload)) + payload
+
+        criteria = slst([rule(0, slst([rule(77, b"abc")]))])
+        text = "Песня".encode("utf-16-le")
+        header = b"pfeh" + struct.pack(">I", 22 + len(text)) + bytes(12) + struct.pack("<H", 5) + text
+        data = plistlib.dumps({"play-filter-info": {"header": header, "criteria": criteria}})
+        result = parse_play_filter(data)["play-filter-info"]
+        self.assertEqual(result["header"]["text"], "Песня")
+        nested = result["criteria"]["parsed"]["rules"][0]["nested"]
+        self.assertEqual(nested["rules"][0]["field"], "0x0000004D")
+        self.assertEqual(nested["rules"][0]["payload_hex"], "616263")
+
+    def test_invalid_criteria_preserves_bytes(self):
+        import plistlib
+        from app.sections.mlqh import parse_play_filter
+        data = b"SLst" + bytes(4)
+        result = parse_play_filter(plistlib.dumps({"criteria": data}))["criteria"]
+        self.assertIn("parse_error", result)
+        self.assertEqual(result["hex"], data.hex())
+
+
 if __name__ == "__main__":
     unittest.main()

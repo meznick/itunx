@@ -18,7 +18,7 @@
    обоих `mlth` (основной + purchased).
 3. **Секции** (`app/sections/`): `MSDH` — фрейм секции; по subtype парсит
    внутренние `MFDH` (16), `MHGH` (12), `MLAH` (9), `MLIH` (11) и `MLTH` (1 и 13). Остальные subtypes
-   (mlph/mlqh/stsh/mlsh/mlrh, raw- и unknown-) держат payload
+   (mlph/stsh/mlsh/mlrh, raw- и unknown-) держат payload
    в `Raw`-контейнере; `MLTH` предоставляет записи через `items`/`first_item`,
    а `MSDH.item_offsets()` пока обходит неразобранный `mlph`. Секция хранит только собственные
    байты (заголовок в `raw`, payload — в контейнере дочерней секции),
@@ -138,7 +138,7 @@ msdh, mfdh) — с `header_len`, у записей (mith, mhoh, miah) — с
    открыто, должен ли писатель держать их в синке (parser.py:308).
    Наблюдение 2026-12-17: на живой библиотеке этот plist лежит в `mhgh`
    mhoh 514, а не в `mfdh` (см. [DIAGRAM_LOGICAL.md](DIAGRAM_LOGICAL.md)).
-3. Неразобранные секции: mlph/miph, mlqh, stsh,
+3. Неразобранные секции: mlph/miph, stsh,
    mlsh, mlrh; в webapp они честно помечены («Unexplored» / «miph layout
    not parsed yet»).
 4. Гипотезы без кросс-чека: mhoh 6 (sort_name?), 60 (owner_name?); имя
@@ -159,3 +159,5 @@ msdh, mfdh) — с `header_len`, у записей (mith, mhoh, miah) — с
 `tools/`, `tests/`, `docs/`.
 
 `MLIH` содержит записи `MIIH` с дочерними `MHOH`; смещения записей и их потомков относятся к payload секции. `verify()` проверяет счётчики и границы, `dump` сохраняет неизвестные байты.
+
+`MLQH` разбирает заголовок, элементы `mhoh` и записи `MIQH` с их `mhoh`; неизвестные поля заголовков сохраняются. Смещения потомков относительны payload `mlqh`. `verify()` проверяет счётчики и покрытие payload.

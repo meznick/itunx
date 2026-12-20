@@ -4,6 +4,7 @@ const hex = (n, width=8) => "0x" + n.toString(16).toUpperCase().padStart(width,"
 const bytes = n => n < 1024 ? n+" B" : n < 1048576 ? (n/1024).toFixed(1)+" KB" : (n/1048576).toFixed(1)+" MB";
 const trackId = (sid, index) => sid+"-t-"+index;
 const artistId = (sid, index) => sid+"-a-"+index;
+const queryId = (sid, index) => sid+"-q-"+index;
 const PAGE = 100;
 let summary, sections, artists, selected, query = "", savedTree;
 let expanded = new Set(["file","body"]), limits = new Map();
@@ -36,7 +37,7 @@ function buildNodes() {
   for (const s of sections) {
     const groups = {"Section header · msdh":s.msdh_fields};
     if (s.fields.length) {
-      const title = s.kind==="mlth" ? "Track schema · first record offsets" : "Database header · mfdh";
+      const title = s.kind==="mlth" ? "Track schema · first record offsets" : s.kind==="mlqh" ? "List and metadata · mlqh" : "Database header · mfdh";
       groups[title] = s.fields.map(f => ({...f, label:f.label || f.name, value:f.value ?? f.type,
         offset:f.first_offset==null ? null : f.first_offset-s.offset, length:f.first_length}));
     }
@@ -45,21 +46,21 @@ function buildNodes() {
       start:s.offset,size:s.size,window:Math.max(512,(s.first_record_end||0)+32),
       note:[count,...s.contents].filter(Boolean).join(" · "),groups});
     if (s.first_item_offset==null) continue;
-    const track = s.kind==="mlth", artist = s.kind==="mlih";
-    nodes.set(s.id+"-records",{title:track?"Track Records":artist?"Artist Records":"Playlist Records",
-      path:"Body / "+s.title,type:track?"mith":artist?"miih":"miph",start:s.first_item_offset,
+    const track = s.kind==="mlth", artist = s.kind==="mlih", queryList = s.kind==="mlqh";
+    nodes.set(s.id+"-records",{title:track?"Track Records":artist?"Artist Records":queryList?"miqh Records":"Playlist Records",
+      path:"Body / "+s.title,type:track?"mith":artist?"miih":queryList?"miqh":"miph",start:s.first_item_offset,
       size:s.first_record_end+s.offset-s.first_item_offset, window:s.first_record_end,
-      note:track?"Expand to browse tracks. Hex shows the first record.":artist?"Expand to browse artists. Hex shows the first record.":"Playlist properties are not parsed. Hex shows the first record.",
+      note:track?"Expand to browse tracks. Hex shows the first record.":artist?"Expand to browse artists. Hex shows the first record.":queryList?"Expand to browse records. Hex shows the first record.":"Playlist properties are not parsed. Hex shows the first record.",
       groups:{"Records":info({"Count":fmt(s.item_count),"First header":bytes(s.record_header_len)})}});
   }
 }
 
-async function loadIndex(sid) {
+async function loadIndex(sid, queryList=false) {
   if (indexes.has(sid) || pending.has(sid) || failures.has(sid)) return;
   pending.add(sid);
   try {
-    const data = await getJSON("/api/tracks/index?section="+sid);
-    indexes.set(sid,data.tracks.map(t => ({...t,
+    const data = await getJSON(`/api/${queryList ? "mlqh" : "tracks"}/index?section=${sid}`);
+    indexes.set(sid,(queryList ? data.records : data.tracks).map(t => ({...t,
       search:[t.title,t.artist,t.pid,"0x"+t.pid].join("\n").toLowerCase()})));
   } catch {
     failures.add(sid);
@@ -117,7 +118,7 @@ function renderTree() {
       const meta = query ? fmt(tracks?.length||0) : s.item_count==null ? bytes(s.size) : fmt(s.item_count);
       html += treeRow(s.id,2,s.title,meta,!!records);
       if (!records || !expanded.has(s.id)) continue;
-      html += treeRow(rid,3,records.title,"",s.kind==="mlth" || s.kind==="mlih");
+      html += treeRow(rid,3,records.title,"",s.kind==="mlth" || s.kind==="mlih" || s.kind==="mlqh");
       if (s.kind==="mlih" && expanded.has(rid)) {
         const list = artists.filter(a => a.section===s.id);
         const {start,end} = limits.get(s.id) || {start:0,end:PAGE};
@@ -125,6 +126,18 @@ function renderTree() {
         html += list.slice(start,end).map(a => treeRow(artistId(s.id,a.index),4,
           `${a.index+1}. ${a.title || "Unnamed artist"}`)).join("");
         if (end<list.length) html += `<button class="more" data-more="${s.id}">Show ${Math.min(PAGE,list.length-end)} more · ${fmt(list.length-end)} left</button>`;
+      }
+      if (s.kind==="mlqh" && expanded.has(rid)) {
+        loadIndex(s.id,true);
+        const list = indexes.get(s.id);
+        if (failures.has(s.id)) html += `<button class="retry" data-retry="${s.id}">Unable to load records · Retry</button>`;
+        else if (!list) html += '<div class="muted">Loading records…</div>';
+        else {
+          const {start,end} = limits.get(s.id) || {start:0,end:PAGE};
+          if (start) html += `<button class="more" data-earlier="${s.id}">Show previous ${Math.min(start,PAGE)}</button>`;
+          html += list.slice(start,end).map(r => treeRow(queryId(s.id,r.index),4,`${r.index+1}. ${r.title || "Unnamed record"}`)).join("");
+          if (end<list.length) html += `<button class="more" data-more="${s.id}">Show ${Math.min(PAGE,list.length-end)} more · ${fmt(list.length-end)} left</button>`;
+        }
       }
       if (s.kind==="mlth" && expanded.has(rid)) {
         loadIndex(s.id);
@@ -355,25 +368,25 @@ async function selectNode(id) {
     button.setAttribute("aria-current","true");
   }
   if (!nodes.has(id)) {
-    const isArtist = id.includes("-a-");
-    const [sid,index] = id.split(isArtist ? "-a-" : "-t-");
-    $("selection").textContent = isArtist ? "Loading artist…" : "Loading track…";
+    const isArtist = id.includes("-a-"), isQuery = id.includes("-q-");
+    const [sid,index] = id.split(isArtist ? "-a-" : isQuery ? "-q-" : "-t-");
+    $("selection").textContent = isArtist ? "Loading artist…" : isQuery ? "Loading record…" : "Loading track…";
     $("properties").replaceChildren();
     $("range").textContent = $("hex").textContent = "";
     try {
-      const t = await getJSON(`/api/${isArtist ? "artists" : "tracks"}/detail?section=${sid}&index=${index}`);
+      const t = await getJSON(`/api/${isArtist ? "artists" : isQuery ? "mlqh" : "tracks"}/detail?section=${sid}&index=${index}`);
       if (ticket!==selectionTicket) return;
       const section = nodes.get(sid);
-      const groups = {[isArtist ? "Artist properties" : "Track properties"]:[]};
+      const groups = {[isArtist ? "Artist properties" : isQuery ? "Record properties" : "Track properties"]:[]};
       for (const field of t.fields) {
-        const name = field.group || (isArtist ? "Artist properties" : "Track properties");
+        const name = field.group || (isArtist ? "Artist properties" : isQuery ? "Record properties" : "Track properties");
         (groups[name] ||= []).push(field);
       }
-      nodes.set(id,{title:t.title||(isArtist ? "Unnamed artist" : "Untitled"),
-        path:`Body / ${section.title} / ${isArtist ? "Artist" : "Track"} Records / #${t.index+1}`,
-        type:isArtist ? "miih" : "mith", start:t.offset, size:t.size, window:t.size, groups});
+      nodes.set(id,{title:t.title||(isArtist ? "Unnamed artist" : isQuery ? "Unnamed record" : "Untitled"),
+        path:`Body / ${section.title} / ${isArtist ? "Artist" : isQuery ? "miqh" : "Track"} Records / #${t.index+1}`,
+        type:isArtist ? "miih" : isQuery ? "miqh" : "mith", start:t.offset, size:t.size, window:t.size, groups});
     } catch {
-      if (ticket===selectionTicket) $("selection").textContent = (isArtist ? "Artist" : "Track")+" unavailable. Select it again to retry.";
+      if (ticket===selectionTicket) $("selection").textContent = (isArtist ? "Artist" : isQuery ? "Record" : "Track")+" unavailable. Select it again to retry.";
       return;
     }
   }

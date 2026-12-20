@@ -7,6 +7,7 @@ from app.sections.mhgh import MHGH
 from app.sections.mfdh import MFDH
 from app.sections.mlah import MLAH
 from app.sections.mlih import MLIH
+from app.sections.mlqh import MLQH
 from app.sections.mlth import MLTH
 from app.sections.raw import Raw
 
@@ -64,6 +65,8 @@ class MSDH(BaseSection):
             self._inner_sections = [MLAH(payload)]
         elif self.subtype == 11:
             self._inner_sections = [MLIH(payload)]
+        elif self.subtype == 20:
+            self._inner_sections = [MLQH(payload)]
         else:
             self._inner_sections = [Raw(payload)]
 

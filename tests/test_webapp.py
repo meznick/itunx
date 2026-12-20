@@ -340,6 +340,23 @@ class WebappEndpointsTest(unittest.TestCase):
             self.assertGreater(section["first_record_end"], 0)
             self.assertLessEqual(section["first_record_end"], section["size"])
 
+    def test_mlqh_inspection(self):
+        section = next(s for s in self.client.get("/api/sections").json()["sections"]
+                       if s["kind"] == "mlqh")
+        sid = section["id"]
+        self.assertGreater(section["item_count"], 0)
+        self.assertTrue(any(f.get("value") == "700" for f in section["fields"]))
+        index = self.client.get("/api/mlqh/index", params={"section": sid}).json()["records"]
+        self.assertEqual(len(index), section["item_count"])
+        detail = self.client.get("/api/mlqh/detail", params={"section": sid, "index": 0}).json()
+        self.assertEqual(detail["title"], index[0]["title"])
+        self.assertEqual(detail["offset"], section["first_item_offset"])
+        self.assertTrue(any(f.get("group") == "mhoh 702" and f.get("value") for f in detail["fields"]))
+        raw = self.client.get("/api/hex", params={"node": f"{sid}-q-0", "length": 4}).json()
+        self.assertEqual(bytes.fromhex(raw["bytes"]), b"miqh")
+        self.assertEqual(self.client.get("/api/mlqh/detail", params={"section": sid, "index": len(index)}).status_code, 404)
+        self.assertEqual(self.client.get("/api/hex", params={"node": f"{sid}-q-{len(index)}"}).status_code, 404)
+
     def _first_track_section(self):
         sections = self.client.get("/api/sections").json()["sections"]
         return next(s for s in sections if s["kind"] == "mlth")
