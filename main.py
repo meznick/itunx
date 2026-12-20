@@ -40,6 +40,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.sections.mith import MITH
+from app.sections.mlth import MLTH
 
 if TYPE_CHECKING:
     from app.sections.msdh import MSDH
@@ -66,10 +67,6 @@ CATEGORIES = {
     "raw_xml": "other",
     "raw_file": "other",
 }
-
-# Section kinds whose child header field at +8 is an item count (verified
-# for mlth; mlah/mlih/mlph match the envelope counts).
-COUNT_KINDS = {"mlth", "mlah", "mlih", "mlph"}
 
 COUNT_LABELS = {
     ("mlth", 1): "tracks",
@@ -509,7 +506,7 @@ def overview_data(sections: list[MSDH]) -> dict:
                 }
         if sec.kind != "mlth" or sec.subtype != 1:
             continue
-        for position, item in enumerate(sec.items):
+        for position, item in enumerate(sec.inner_sections[0].items):
             fields = item.fields
             track = {**track_entry(position, item), "section": f"s{index}"}
             for name in ("album", "album_artist", "genre"):
@@ -533,7 +530,7 @@ def library_statistics(sections: list[MSDH]) -> dict:
     for index, sec in enumerate(sections):
         if sec.kind != "mlth" or sec.subtype != 1:
             continue
-        for position, item in enumerate(sec.items):
+        for position, item in enumerate(sec.inner_sections[0].items):
             fields = item.fields
             duration += fields["total_time_ms"]
             count = fields["play_count"]
@@ -577,11 +574,15 @@ class Explorer:
         if sec.kind == "mlih":
             records = sec.inner_sections[0].inner_sections
             return sec.offset + sec.header_len + records[0].offset if records else None
+        if isinstance(sec.inner_sections[0], MLTH):
+            first = sec.inner_sections[0].first_item
+            return first.offset if first else None
         offsets = sec.item_offsets()
         return offsets[0] if offsets else None
 
     def _field_range(self, index: int, name: str) -> tuple[int, int] | None:
-        first = self.itl.inner_sections[index].first_item
+        child = self.itl.inner_sections[index].inner_sections[0]
+        first = child.first_item if isinstance(child, MLTH) else None
         if first is None:
             return None
         return first.field_range(name)
@@ -709,7 +710,7 @@ class Explorer:
             raise KeyError(f"section s{index} is not a track list")
         if index not in self._tracks_cache:
             self._tracks_cache[index] = [
-                self.track_detail(i, item) for i, item in enumerate(sec.items)
+                self.track_detail(i, item) for i, item in enumerate(sec.inner_sections[0].items)
             ]
         return self._tracks_cache[index]
 
@@ -783,17 +784,23 @@ class Explorer:
         for index, sec in enumerate(self.itl.inner_sections):
             category = CATEGORIES.get(sec.kind, "other")
             item_count = None
-            if sec.kind in COUNT_KINDS and sec.child is not None:
-                item_count = struct.unpack_from(
-                    "<I", sec.inner_sections[0].raw, 8
-                )[0]
+            if sec.kind in ("mlth", "mlah", "mlih"):
+                item_count = sec.inner_sections[0].item_count
+            elif sec.kind == "mlph" and sec.child is not None:
+                item_count = struct.unpack_from("<I", sec.inner_sections[0].raw, 8)[0]
 
             first_item = self._first_item(index)
             record_header_len = None
             first_record_end = None
             if first_item is not None:
-                record_header_len = struct.unpack_from("<I", self.body, first_item + 4)[0]
-                record_len = struct.unpack_from("<I", self.body, first_item + 8)[0]
+                child = sec.inner_sections[0]
+                if isinstance(child, MLTH):
+                    record = child.first_item
+                    record_header_len = record.header_len
+                    record_len = record.total_len
+                else:
+                    record_header_len = struct.unpack_from("<I", self.body, first_item + 4)[0]
+                    record_len = struct.unpack_from("<I", self.body, first_item + 8)[0]
                 first_record_end = first_item - sec.offset + record_len
 
             fields = []
@@ -921,9 +928,12 @@ class Explorer:
             if index >= len(self.itl.inner_sections):
                 raise KeyError(node)
             sec = self.itl.inner_sections[index]
-            if sec.kind != "mlth" or position >= len(sec.items):
+            if sec.kind != "mlth":
                 raise KeyError(node)
-            track = sec.items[position]
+            items = sec.inner_sections[0].items
+            if position >= len(items):
+                raise KeyError(node)
+            track = items[position]
             return "body", track.offset, track.total_len, sec
 
         match = re.fullmatch(r"s(\d+)(?:-(records|f-(.+)))?", node)
@@ -937,7 +947,9 @@ class Explorer:
         if match.group(2) == "records":
             item = self._first_item(index)
             if item is not None:
-                tlen = struct.unpack_from("<I", self.body, item + 8)[0]
+                child = sec.inner_sections[0]
+                tlen = (child.first_item.total_len if isinstance(child, MLTH)
+                        else struct.unpack_from("<I", self.body, item + 8)[0])
                 return "body", item, tlen, sec
             return "body", sec.offset, sec.total_len, sec
         if match.group(3):
@@ -1033,14 +1045,14 @@ def create_app(itl_path: str | Path = DEFAULT_ITL) -> FastAPI:
 
     @app.get("/api/tracks/index")
     def api_track_index(section: str) -> dict:
-        items = explorer.itl.inner_sections[track_section(section)].items
+        items = explorer.itl.inner_sections[track_section(section)].inner_sections[0].items
         return {"section": section, "count": len(items), "tracks": [
             track_entry(i, item) for i, item in enumerate(items)
         ]}
 
     @app.get("/api/tracks/detail")
     def api_track_detail(section: str, index: int = Query(ge=0)) -> dict:
-        items = explorer.itl.inner_sections[track_section(section)].items
+        items = explorer.itl.inner_sections[track_section(section)].inner_sections[0].items
         if index >= len(items):
             raise HTTPException(status_code=404, detail="unknown track")
         return explorer.track_detail(index, items[index])

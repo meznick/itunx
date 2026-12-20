@@ -11,6 +11,7 @@ import os
 import plistlib
 import struct
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -69,8 +70,8 @@ class StatisticsTest(unittest.TestCase):
             for i, (count, rating) in enumerate([(0, 0), (3, 256), (3, 80), (5, 15)])
         ]
         stats = library_statistics([
-            SimpleNamespace(kind="mlth", subtype=13, items=items),
-            SimpleNamespace(kind="mlth", subtype=1, items=items),
+            SimpleNamespace(kind="mlth", subtype=13, inner_sections=[SimpleNamespace(items=items)]),
+            SimpleNamespace(kind="mlth", subtype=1, inner_sections=[SimpleNamespace(items=items)]),
         ])
         self.assertEqual(stats["duration_ms"], 8000)
         self.assertEqual(stats["total_plays"], 11)
@@ -88,10 +89,46 @@ class StatisticsTest(unittest.TestCase):
         from main import library_statistics
 
         item = SimpleNamespace(fields={"total_time_ms": 10, "play_count": 0, "rating": 0})
-        stats = library_statistics([SimpleNamespace(kind="mlth", subtype=1, items=[item])])
+        stats = library_statistics([SimpleNamespace(kind="mlth", subtype=1, inner_sections=[SimpleNamespace(items=[item])])])
         self.assertEqual(stats["most_played"], [])
         self.assertEqual(stats["ratings"]["0"], 1)
         self.assertEqual(stats["never_played"], 1)
+
+
+@unittest.skipUnless(TestClient, "fastapi is not installed")
+class TrackSectionIntegrationTest(unittest.TestCase):
+    def test_synthetic_track_data_flows_from_parsed_sections(self):
+        from main import create_app, overview_data
+        from app.sections.mlth import MLTH
+        from tests.test_parser import make_list_payload, make_mhoh, make_mith, make_synthetic_itl
+
+        record = make_mith(fields={0x10: ("<I", 7), 0x80: ("<Q", 42)},
+                           mhohs=make_mhoh(2, "Track"))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "library.itl"
+            path.write_bytes(make_synthetic_itl(make_list_payload(record)))
+            app = create_app(path)
+            explorer = app.state.explorer
+            section = explorer.itl.inner_sections[1]
+            child = section.inner_sections[0]
+            self.assertIsInstance(child, MLTH)
+            track = child.items[0]
+            section_view = explorer.sections()[1]
+            self.assertEqual(section_view["item_count"], child.item_count)
+            self.assertEqual(section_view["first_item_offset"], track.offset)
+            self.assertEqual(section_view["record_header_len"], track.header_len)
+            self.assertEqual(section_view["first_record_end"], track.end - section.offset)
+            self.assertEqual(explorer.tracks(1)[0]["title"], "Track")
+            self.assertEqual(overview_data(explorer.itl.inner_sections)["tracks"][0]["pid"],
+                             "000000000000002A")
+            self.assertEqual(explorer._hex_range("s1-t-0")[1:3],
+                             (track.offset, track.total_len))
+            self.assertEqual(explorer._hex_range("s1-records")[1:3],
+                             (track.offset, track.total_len))
+            endpoints = {route.path: route.endpoint for route in app.routes if hasattr(route, "endpoint")}
+            self.assertEqual(endpoints["/api/tracks/index"]("s1")["tracks"][0]["title"], "Track")
+            self.assertEqual(endpoints["/api/tracks/detail"]("s1", 0)["offset"], track.offset)
+
 
 
 @unittest.skipUnless(
@@ -122,7 +159,7 @@ class WebappEndpointsTest(unittest.TestCase):
         explorer = self.client.app.state.explorer
         stats = self.client.get("/api/summary").json()["statistics"]
         items = [item for s in explorer.itl.inner_sections
-                 if s.kind == "mlth" and s.subtype == 1 for item in s.items]
+                 if s.kind == "mlth" and s.subtype == 1 for item in s.inner_sections[0].items]
         self.assertEqual(sum(stats["ratings"].values()), len(items))
         self.assertEqual(stats["duration_ms"], sum(t.fields["total_time_ms"] for t in items))
         plays = [t.fields["play_count"] for t in items]
@@ -144,7 +181,7 @@ class WebappEndpointsTest(unittest.TestCase):
         sections = self.client.app.state.explorer.itl.inner_sections
         expected = [(f"s{i}", j, item) for i, s in enumerate(sections)
                     if s.kind == "mlth" and s.subtype == 1
-                    for j, item in enumerate(s.items)]
+                    for j, item in enumerate(s.inner_sections[0].items)]
         for track, (sid, position, item) in zip(data["tracks"], expected, strict=True):
             self.assertEqual((track["section"], track["index"]), (sid, position))
             self.assertEqual(track["pid"], f'{item.fields["artwork_key"]:016X}')

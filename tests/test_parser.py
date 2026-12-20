@@ -37,6 +37,7 @@ from app.sections.miah import MIAH
 from app.sections.mith import MITH
 from app.sections.mlah import MLAH
 from app.sections.mlih import MLIH
+from app.sections.mlth import MLTH
 from app.sections.miih import MIIH
 from app.sections.msdh import MSDH
 from app.sections.raw import Raw
@@ -199,6 +200,7 @@ def make_synthetic_itl(track_payload: bytes | None = None) -> bytes:
     envelope_bytes = bytearray(make_header())
     struct.pack_into(">I", envelope_bytes, 0x30, 2)  # mfdh + track list
 
+    subtype = 99 if track_payload is None else 1
     if track_payload is None:
         track_payload = b"mlth" + struct.pack("<II", 0x20, 1) + bytes(range(64))
 
@@ -206,7 +208,7 @@ def make_synthetic_itl(track_payload: bytes | None = None) -> bytes:
         envelope = ITLHeader(bytes(envelope_bytes))
         body_len = (0x60 + 0x90) + (0x60 + len(track_payload))
         mfdh = make_mfdh_block(envelope, body_len, crypt_len)
-        return make_msdh(16, mfdh) + make_msdh(1, track_payload)
+        return make_msdh(16, mfdh) + make_msdh(subtype, track_payload)
 
     # Same fixpoint as the writer: the stored crypt_len is part of the
     # compressed stream, so iterate until the derived value settles.
@@ -230,7 +232,7 @@ def make_synthetic_itl(track_payload: bytes | None = None) -> bytes:
 
 class MSDHTests(unittest.TestCase):
     def test_parses_header_child_and_payload(self):
-        payload = b"mlth" + b"\x00" * 8
+        payload = b"mlth" + struct.pack("<II", 12, 0)
         sec = MSDH(make_msdh(1, payload), 0)
 
         self.assertEqual(sec.offset, 0)
@@ -267,14 +269,14 @@ class MSDHTests(unittest.TestCase):
         self.assertEqual(sec.inner_sections[0].raw, b"junk")
 
     def test_repr_formats_offsets_as_hex(self):
-        sec = MSDH(make_msdh(1, b"mlth"), 0)
+        sec = MSDH(make_msdh(1, b"mlth" + struct.pack("<II", 12, 0)), 0)
         text = repr(sec)
 
         self.assertIn("'mlth'", text)
         self.assertIn("offset=0x0", text)
         self.assertIn("header_len=0x60", text)
-        self.assertIn("total_len=0x64", text)
-        self.assertIn("end=0x64", text)
+        self.assertIn("total_len=0x6C", text)
+        self.assertIn("end=0x6C", text)
 
     def test_rejects_bad_magic(self):
         raw = make_msdh(1, b"")
@@ -301,23 +303,27 @@ class MSDHTests(unittest.TestCase):
 
         self.assertEqual(sec.item_count, 1)
         self.assertEqual(sec.child_header_len, 0x20)
-        self.assertEqual(sec.item_offsets(), [0x60 + 0x20])
+        self.assertEqual(sec.inner_sections[0].record_offsets(), [0x20])
 
-        items = sec.items
+        items = sec.inner_sections[0].items
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0].fields["track_id"], 7)
         self.assertEqual(items[0].values["name"], "One")
-        self.assertIs(sec.items, items)  # cached
+        self.assertIs(sec.inner_sections[0].items, items)  # cached
 
-    def test_items_are_empty_outside_list_sections(self):
+    def test_offsets_are_empty_outside_playlist_sections(self):
         # A minimal valid mfdh child: magic + 144-byte header length field.
         payload = b"mfdh" + struct.pack("<I", 144) + b"\x00" * (0x90 - 8)
         sec = MSDH(make_msdh(16, payload), 0)
 
         self.assertIsNone(sec.item_count)
         self.assertEqual(sec.item_offsets(), [])
-        with self.assertRaises(TypeError):
-            sec.items
+
+    def test_playlist_offsets_still_use_unparsed_payload(self):
+        record = b"miph" + struct.pack("<II", 12, 12)
+        payload = b"mlph" + struct.pack("<II", 12, 1) + record
+        sec = MSDH(make_msdh(2, payload), 7)
+        self.assertEqual(sec.item_offsets(), [7 + 0x60 + 12])
 
     def test_walkers_use_section_bytes_only(self):
         mith = make_mith(
@@ -336,10 +342,10 @@ class MSDHTests(unittest.TestCase):
         # смещения обхода остаются абсолютными в расшифрованном теле
         base = 7 + 0x60
         expected = base + 0x20
-        self.assertEqual(sec.item_offsets(), [expected])
-        self.assertEqual(sec.first_item.offset, expected)
-        self.assertEqual(sec.first_item.end, expected + len(mith))
-        item = sec.items[0]
+        self.assertEqual(sec.inner_sections[0].record_offsets(), [0x20])
+        self.assertEqual(sec.inner_sections[0].first_item.offset, expected)
+        self.assertEqual(sec.inner_sections[0].first_item.end, expected + len(mith))
+        item = sec.inner_sections[0].items[0]
         self.assertEqual(item.offset, expected)
         self.assertEqual(item.fields["track_id"], 5)
         self.assertEqual(item.values["name"], "Two")
@@ -381,7 +387,7 @@ class MSDHTests(unittest.TestCase):
             sec.verify()
 
     def test_verify_catches_raw_length_mismatch(self):
-        sec = MSDH(make_msdh(1, b"mlth"), 0)
+        sec = MSDH(make_msdh(1, b"mlth" + struct.pack("<II", 12, 0)), 0)
         sec.raw = sec.raw[:-1]
 
         with self.assertRaises(ValueError):
@@ -396,9 +402,32 @@ class MSDHTests(unittest.TestCase):
         sec = MSDH(make_msdh(1, payload), 0)
 
         with self.assertRaises(ValueError):
-            sec.items
+            sec.inner_sections[0].items
         # границы записей считаются по заголовкам без разбора mith
-        self.assertEqual(sec.item_offsets(), [0x60 + 0x20])
+        self.assertEqual(sec.inner_sections[0].record_offsets(), [0x20])
+
+
+
+class MLTHTests(unittest.TestCase):
+    def test_lists_both_subtypes_and_roundtrips(self):
+        payload = make_list_payload(make_mith(mhohs=make_mhoh(2, "Track")))
+        for subtype in (1, 13):
+            sec = MSDH(make_msdh(subtype, payload), 17)
+            block = sec.inner_sections[0]
+            self.assertIsInstance(block, MLTH)
+            self.assertEqual(block.dump, payload)
+            self.assertEqual(block.items[0].offset, 17 + 0x60 + 0x20)
+            sec.verify()
+
+    def test_invalid_framing_and_count(self):
+        with self.assertRaises(ValueError):
+            MLTH(b"mlth" + struct.pack("<II", 100, 0))
+        block = MLTH(b"mlth" + struct.pack("<II", 12, 1))
+        with self.assertRaises(ValueError):
+            block.verify()
+        block = MLTH(b"mlth" + struct.pack("<II", 12, 0) + b"extra")
+        with self.assertRaises(ValueError):
+            block.verify()
 
 
 class MHOHTests(unittest.TestCase):
@@ -1170,8 +1199,8 @@ class LiveLibraryTests(unittest.TestCase):
         tracks = self.lib.tracks()
         self.assertEqual(len(tracks), expected)
         for sec in sections:
-            self.assertEqual(len(sec.items), sec.item_count)
-            self.assertEqual(sec.item_offsets()[0], sec.first_item.offset)
+            self.assertEqual(len(sec.inner_sections[0].items), sec.inner_sections[0].item_count)
+            self.assertEqual(sec.inner_sections[0].offset + sec.inner_sections[0].record_offsets()[0], sec.inner_sections[0].first_item.offset)
 
     def test_track_field_ranges_stay_inside_the_records(self):
         for track in self.lib.tracks()[:50]:

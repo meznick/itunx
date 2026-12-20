@@ -339,7 +339,7 @@ class ITL:
         out: list[MITH] = []
         for sec in self.inner_sections:
             if sec.kind == "mlth":
-                out.extend(sec.items)
+                out.extend(sec.inner_sections[0].items)
         return out
 
     def _verify_sections(self, body_len: int) -> None:

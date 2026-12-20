@@ -4,10 +4,10 @@ from typing import TYPE_CHECKING
 
 from app.sections.base import BaseSection
 from app.sections.mhgh import MHGH
-from app.sections.mith import MITH
 from app.sections.mfdh import MFDH
 from app.sections.mlah import MLAH
 from app.sections.mlih import MLIH
+from app.sections.mlth import MLTH
 from app.sections.raw import Raw
 
 if TYPE_CHECKING:
@@ -54,9 +54,9 @@ class MSDH(BaseSection):
         # Секция хранит только собственные байты: заголовок в _raw,
         # payload — в контейнере дочерней секции (inner_sections[0].raw).
         self._item_offsets: list[int] | None = None
-        self._items: "list[MITH] | None" = None
-        self._first_item: "MITH | None" = None
-        if self.subtype == 16:
+        if self.subtype in (1, 13):
+            self._inner_sections = [MLTH(payload, offset + self.header_len)]
+        elif self.subtype == 16:
             self._inner_sections = [MFDH(payload)]
         elif self.subtype == 12:
             self._inner_sections = [MHGH(payload)]
@@ -85,7 +85,10 @@ class MSDH(BaseSection):
         """
         if self.kind not in ("mlth", "mlph") or self.child is None:
             return None
-        return struct.unpack_from("<I", self.inner_sections[0].raw, 8)[0]
+        child = self.inner_sections[0]
+        if isinstance(child, MLTH):
+            return child.item_count
+        return struct.unpack_from("<I", child.raw, 8)[0]
 
     @property
     def _payload(self) -> bytes:
@@ -93,8 +96,8 @@ class MSDH(BaseSection):
         return self.inner_sections[0].raw
 
     def _record_offsets(self) -> list[int]:
-        """Локальные смещения записей mith/miph внутри payload секции."""
-        if self.kind not in ("mlth", "mlph") or self.child is None:
+        """Локальные смещения записей miph в пока неразобранном mlph."""
+        if self.kind != "mlph" or self.child is None:
             return []
         if self._item_offsets is None:
             payload = self._payload
@@ -102,7 +105,7 @@ class MSDH(BaseSection):
             count = struct.unpack_from("<I", payload, 8)[0]
             offsets = []
             for _ in range(count):
-                if payload[off:off + 4] not in (b"mith", b"miph"):
+                if payload[off:off + 4] != b"miph":
                     break
                 offsets.append(off)
                 off += struct.unpack_from("<I", payload, off + 8)[0]
@@ -112,50 +115,10 @@ class MSDH(BaseSection):
     def item_offsets(self) -> list[int]:
         """
         Method for webapp (to refactor or remove later).
-        Absolute offsets of the mith/miph records of a list section.
+        Absolute offsets of the miph records in an mlph section.
         """
         base = self.offset + self.header_len
         return [base + rel for rel in self._record_offsets()]
-
-    def _parse_record(self, rel: int) -> "MITH":
-        """Разобрать запись mith по локальному смещению rel в payload и
-        проверить её до выдачи наружу: битая запись не должна попасть
-        в CLI/веб без ошибки."""
-        payload = self._payload
-        total = struct.unpack_from("<I", payload, rel + 8)[0]
-        item = MITH(payload[rel:rel + total], self.offset + self.header_len + rel)
-        item.verify()
-        return item
-
-    @property
-    def items(self) -> list["MITH"]:
-        """
-        Method for webapp (to refactor or remove later).
-        Parsed and verified mith records of an mlth section, in file order
-        (cached).
-        """
-        if self.kind != "mlth":
-            raise TypeError(f"section {self.kind!r} has no mith items")
-        if self._items is None:
-            self._items = [
-                self._parse_record(rel) for rel in self._record_offsets()
-            ]
-        return self._items
-
-    @property
-    def first_item(self) -> "MITH | None":
-        """
-        Method for webapp (to refactor or remove later).
-        First mith record of an mlth section, parsed and verified once
-        (cached).
-        """
-        if self.kind != "mlth":
-            return None
-        if self._first_item is None:
-            offsets = self._record_offsets()
-            if offsets:
-                self._first_item = self._parse_record(offsets[0])
-        return self._first_item
 
     def verify(self, envelope: "ITLHeader | None" = None,
                body_len: int | None = None) -> None:
