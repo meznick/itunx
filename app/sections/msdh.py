@@ -3,6 +3,10 @@ import struct
 from typing import TYPE_CHECKING
 
 from app.sections.base import BaseSection
+from app.sections.mlph import MLPH
+from app.sections.mlsh import MLSH
+from app.sections.mlrh import MLRH
+from app.sections.stsh import STSH
 from app.sections.mhgh import MHGH
 from app.sections.mfdh import MFDH
 from app.sections.mlah import MLAH
@@ -67,6 +71,14 @@ class MSDH(BaseSection):
             self._inner_sections = [MLIH(payload)]
         elif self.subtype == 20:
             self._inner_sections = [MLQH(payload)]
+        elif self.subtype in (2, 14):
+            self._inner_sections = [MLPH(payload)]
+        elif self.subtype == 21:
+            self._inner_sections = [MLSH(payload)]
+        elif self.subtype == 15:
+            self._inner_sections = [MLRH(payload)]
+        elif self.subtype == 23:
+            self._inner_sections = [STSH(payload)]
         else:
             self._inner_sections = [Raw(payload)]
 
