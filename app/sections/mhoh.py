@@ -15,7 +15,7 @@ class MHOH(BaseSection):
     Offsets are absolute in the decrypted body.
     """
 
-    MAGIC = b"mhoh"
+    MAGIC: bytes = b"mhoh"
     OFF_HEADER_LEN = 0x04
     OFF_TOTAL_LEN = 0x08
     OFF_TYPE = 0x0C
