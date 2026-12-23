@@ -2,6 +2,7 @@ import struct
 
 from app import MHOH_TYPES, TEXT_MHOH_TYPES, TEXT_ENCODINGS
 from app.sections.base import BaseSection
+from app.sections.playlist_metadata import playlist_metadata_fields
 
 
 class MHOH(BaseSection):
@@ -46,6 +47,7 @@ class MHOH(BaseSection):
         self.payload_offset = offset + self.header_len
         self.payload_len = self.total_len - self.header_len
 
+        self.playlist_fields = playlist_metadata_fields(self.type, self.raw[self.header_len:])
         self.encoding = None
         self.data_offset = None
         self.data_len = 0

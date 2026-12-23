@@ -84,6 +84,8 @@ MHOH_TYPES = {
     32: "sort_artist",
     54: "cloud_artwork_plist",
     60: "owner_name?",        # hypothesis: library owner / account display name
+    100: "playlist_name",      # VERIFIED: XML Name, re-results.md
+    106: "playlist_description",  # писатель и XML-mapper, re-results.md
     # Строки записи альбома (miah): mhoh с 24-байтовыми заголовками.
     300: "album",
     301: "artist",
@@ -104,7 +106,7 @@ MHOH_TYPES = {
 # trusting it can read gigabytes past the record (the type-56 leak fixed
 # 2026-12-08).
 TEXT_MHOH_TYPES = frozenset(
-    {2, 3, 4, 5, 8, 11, 12, 13, 14, 27, 30, 31, 32, 300, 301, 302, 400, 401, 508, 702, 703}
+    {2, 3, 4, 5, 8, 11, 12, 13, 14, 27, 30, 31, 32, 100, 106, 300, 301, 302, 400, 401, 508, 702, 703}
 )
 
 TEXT_ENCODINGS = {1: "utf-16-le", 3: "utf-8"}
