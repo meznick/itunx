@@ -8,7 +8,8 @@ from pathlib import Path
 @unittest.skipUnless(shutil.which('node'), 'Node.js is required for frontend tests')
 class FrontendTests(unittest.TestCase):
     def test_explorer_interactions(self):
-        script = Path(__file__).with_name('test_explorer_frontend.cjs')
-        result = subprocess.run([shutil.which('node'), str(script)], text=True,
+        scripts = sorted(Path(__file__).parent.glob('test_*.cjs'))
+        self.assertTrue(scripts, 'No frontend test files found')
+        result = subprocess.run([shutil.which('node'), '--test', *map(str, scripts)], text=True,
                                 capture_output=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
