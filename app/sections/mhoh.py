@@ -2,7 +2,6 @@ import struct
 
 from app import MHOH_TYPES, TEXT_MHOH_TYPES, TEXT_ENCODINGS
 from app.sections.base import BaseSection
-from app.sections.playlist_metadata import playlist_metadata_fields
 
 
 class MHOH(BaseSection):
@@ -47,7 +46,7 @@ class MHOH(BaseSection):
         self.payload_offset = offset + self.header_len
         self.payload_len = self.total_len - self.header_len
 
-        self.playlist_fields = playlist_metadata_fields(self.type, self.raw[self.header_len:])
+        self.playlist_fields = self._playlist_metadata_fields()
         self.encoding = None
         self.data_offset = None
         self.data_len = 0
@@ -64,6 +63,50 @@ class MHOH(BaseSection):
             self.value = raw.decode(
                 TEXT_ENCODINGS.get(self.encoding, "utf-8"), "replace"
             )
+
+    def _playlist_metadata_fields(self) -> list[dict]:
+        """Поля mhoh плейлистов со смещениями относительно payload."""
+        kind = self.type
+        data = self.raw[self.header_len:]
+        fields = []
+
+        def add(label, pos, fmt, unknown=False):
+            length = struct.calcsize(fmt)
+            if pos + length <= len(data):
+                value = struct.unpack_from(fmt, data, pos)[0]
+                fields.append({'label': label, 'value': value, 'offset': pos,
+                               'length': length, 'unknown': unknown})
+
+        if kind == 102:
+            for label, pos in (('Flag A (unknown)', 0), ('Flag B (unknown)', 1),
+                               ('Live updating', 2), ('Selection enum (unknown)', 3)):
+                add(label, pos, 'B', pos != 2)
+            for label, pos, unknown in (('Value +0x04 (unknown)', 4, True),
+                                        ('Limit', 8, False),
+                                        ('Selection method (unknown)', 16, True)):
+                add(label, pos, '>I', unknown)
+        elif kind == 105 and len(data) >= 20:
+            add('Group ID', 0, '<I', True)
+            for pos in (4, 5, 6):
+                add(f'Byte +0x{pos:02X} (unknown)', pos, 'B', True)
+            add('Value +0x08 (unknown)', 8, '<I', True)
+            add('Byte +0x0B (part of +0x08)', 11, 'B', True)
+            add('Entry count', 12, '<I')
+            add('Selected entry index', 16, '<I')
+            count = struct.unpack_from('<I', data, 12)[0]
+            for i in range(min(count, 100, (len(data) - 20) // 12)):
+                pos = 20 + i * 12
+                add(f'Entry {i + 1} · byte 0 (unknown)', pos, 'B', True)
+                add(f'Entry {i + 1} · byte 1 (unknown)', pos + 1, 'B', True)
+                add(f'Entry {i + 1} · scaled value (unknown)', pos + 2, '<H', True)
+                add(f'Entry {i + 1} · ID (unknown)', pos + 4, '<I', True)
+                add(f'Entry {i + 1} · tail (unknown)', pos + 8, '<I', True)
+        elif kind == 108 and len(data) >= 2:
+            add('Array count', 0, '<H')
+            count = struct.unpack_from('<H', data, 0)[0]
+            for i in range(min(count, 16, (len(data) - 2) // 4)):
+                add(f'Array value {i + 1} (unknown)', 2 + i * 4, '<I', True)
+        return fields
 
     def verify(self) -> None:
         """Check the element's self-consistency.
