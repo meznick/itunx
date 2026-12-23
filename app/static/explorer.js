@@ -5,6 +5,8 @@ const bytes = n => n < 1024 ? n+" B" : n < 1048576 ? (n/1024).toFixed(1)+" KB" :
 const trackId = (sid, index) => sid+"-t-"+index;
 const artistId = (sid, index) => sid+"-a-"+index;
 const queryId = (sid, index) => sid+"-q-"+index;
+const playlistId = (sid, index) => sid+"-p-"+index;
+const albumId = (sid, index) => sid+"-al-"+index;
 const PAGE = 100;
 let summary, sections, artists, selected, query = "", savedTree;
 let expanded = new Set(["file","body"]), limits = new Map();
@@ -37,7 +39,7 @@ function buildNodes() {
   for (const s of sections) {
     const groups = {"Section header · msdh":s.msdh_fields};
     if (s.fields.length) {
-      const title = s.kind==="mlth" ? "Track schema · first record offsets" : s.kind==="mlqh" ? "List and metadata · mlqh" : "Database header · mfdh";
+      const title = s.kind==="mlth" ? "Track schema · first record offsets" : s.kind==="mlqh" ? "List and metadata · mlqh" : s.kind==="mfdh" ? "Database header · mfdh" : "Section fields · "+s.kind;
       groups[title] = s.fields.map(f => ({...f, label:f.label || f.name, value:f.value ?? f.type,
         offset:f.first_offset==null ? null : f.first_offset-s.offset, length:f.first_length}));
     }
@@ -45,22 +47,31 @@ function buildNodes() {
     nodes.set(s.id,{title:s.title,path:"Body",type:`${s.kind} · subtype ${s.subtype}`,
       start:s.offset,size:s.size,window:Math.max(512,(s.first_record_end||0)+32),
       note:[count,...s.contents].filter(Boolean).join(" · "),groups});
+    for (const record of s.nested_records || []) {
+      const recordType = s.kind==="mlrh" ? "mprh" : "msph";
+      nodes.set(record.id,{title:`${recordType} ${record.index+1}`,path:`Body / ${s.title}`,type:recordType,
+        start:record.offset,size:record.size,window:record.size,groups:{"Record fields":record.fields}});
+      for (const child of record.children) {
+        nodes.set(child.id,{title:`mhoh ${child.type}`,path:`Body / ${s.title} / msph ${record.index+1}`,
+          type:"mhoh",start:child.offset,size:child.size,window:child.size,groups:{"Metadata fields":child.fields}});
+      }
+    }
     if (s.first_item_offset==null) continue;
     const track = s.kind==="mlth", artist = s.kind==="mlih", queryList = s.kind==="mlqh";
-    nodes.set(s.id+"-records",{title:track?"Track Records":artist?"Artist Records":queryList?"Play Queue History":"Playlist Records",
+    nodes.set(s.id+"-records",{title:track?"Track Records":artist?"Artist Records":queryList?"Queue Records":"Playlist Records",
       path:"Body / "+s.title,type:track?"mith":artist?"miih":queryList?"miqh":"miph",start:s.first_item_offset,
       size:s.first_record_end+s.offset-s.first_item_offset, window:s.first_record_end,
-      note:track?"Expand to browse tracks. Hex shows the first record.":artist?"Expand to browse artists. Hex shows the first record.":queryList?"Expand to browse records. Hex shows the first record.":"Playlist properties are not parsed. Hex shows the first record.",
+      note:track?"Expand to browse tracks. Hex shows the first record.":artist?"Expand to browse artists. Hex shows the first record.":queryList?"Expand to browse records. Hex shows the first record.":"Expand to browse playlists. Hex shows the first record.",
       groups:{"Records":info({"Count":fmt(s.item_count),"First header":bytes(s.record_header_len)})}});
   }
 }
 
-async function loadIndex(sid, queryList=false) {
+async function loadIndex(sid, kind="tracks") {
   if (indexes.has(sid) || pending.has(sid) || failures.has(sid)) return;
   pending.add(sid);
   try {
-    const data = await getJSON(`/api/${queryList ? "mlqh" : "tracks"}/index?section=${sid}`);
-    indexes.set(sid,(queryList ? data.records : data.tracks).map(t => ({...t,
+    const data = await getJSON(`/api/${kind}/index?section=${sid}`);
+    indexes.set(sid,(kind === "tracks" ? data.tracks : data.records).map(t => ({...t,
       search:[t.title,t.artist,t.pid,"0x"+t.pid].join("\n").toLowerCase()})));
   } catch {
     failures.add(sid);
@@ -116,9 +127,36 @@ function renderTree() {
       const rid = s.id+"-records", records = nodes.get(rid);
       const tracks = query ? matches.get(s.id) : indexes.get(s.id);
       const meta = query ? fmt(tracks?.length||0) : s.item_count==null ? bytes(s.size) : fmt(s.item_count);
-      html += treeRow(s.id,2,s.title,meta,!!records);
+      html += treeRow(s.id,2,s.title,meta,!!records || !!s.nested_records?.length || (s.kind==="mlah" && s.item_count>0));
+      if (s.kind==="mlah" && expanded.has(s.id)) {
+        loadIndex(s.id,"albums");
+        const list = indexes.get(s.id);
+        if (failures.has(s.id)) html += `<button class="retry" data-retry="${s.id}">Unable to load albums · Retry</button>`;
+        else if (!list) html += '<div class="muted">Loading albums…</div>';
+        else {
+          const {start,end} = limits.get(s.id) || {start:0,end:PAGE};
+          if (start) html += `<button class="more" data-earlier="${s.id}">Show previous ${Math.min(start,PAGE)}</button>`;
+          for (const album of list.slice(start,end)) {
+            const id = albumId(s.id,album.index);
+            html += treeRow(id,3,`${album.index+1}. ${album.title || "Untitled album"}`,"",!!album.children.length);
+            if (expanded.has(id)) for (const child of album.children) {
+              html += treeRow(`${id}-m-${child.index}`,4,`mhoh ${child.type}`);
+            }
+          }
+          if (end<list.length) html += `<button class="more" data-more="${s.id}">Show ${Math.min(PAGE,list.length-end)} more · ${fmt(list.length-end)} left</button>`;
+        }
+      }
+      if ((s.kind==="mlsh" || s.kind==="mlrh") && expanded.has(s.id)) {
+        for (const record of s.nested_records || []) {
+          const recordType = s.kind==="mlrh" ? "mprh" : "msph";
+          html += treeRow(record.id,3,`${recordType} ${record.index+1}`,"",!!record.children.length);
+          if (expanded.has(record.id)) for (const child of record.children) {
+            html += treeRow(child.id,4,`mhoh ${child.type}`);
+          }
+        }
+      }
       if (!records || !expanded.has(s.id)) continue;
-      html += treeRow(rid,3,records.title,"",s.kind==="mlth" || s.kind==="mlih" || s.kind==="mlqh");
+      if (s.kind!=="mlph") html += treeRow(rid,3,records.title,"",s.kind==="mlth" || s.kind==="mlih" || s.kind==="mlqh");
       if (s.kind==="mlih" && expanded.has(rid)) {
         const list = artists.filter(a => a.section===s.id);
         const {start,end} = limits.get(s.id) || {start:0,end:PAGE};
@@ -127,15 +165,15 @@ function renderTree() {
           `${a.index+1}. ${a.title || "Unnamed artist"}`)).join("");
         if (end<list.length) html += `<button class="more" data-more="${s.id}">Show ${Math.min(PAGE,list.length-end)} more · ${fmt(list.length-end)} left</button>`;
       }
-      if (s.kind==="mlqh" && expanded.has(rid)) {
-        loadIndex(s.id,true);
+      if ((s.kind==="mlqh" && expanded.has(rid)) || s.kind==="mlph") {
+        loadIndex(s.id,s.kind==="mlqh" ? "mlqh" : "playlists");
         const list = indexes.get(s.id);
         if (failures.has(s.id)) html += `<button class="retry" data-retry="${s.id}">Unable to load records · Retry</button>`;
         else if (!list) html += '<div class="muted">Loading records…</div>';
         else {
           const {start,end} = limits.get(s.id) || {start:0,end:PAGE};
           if (start) html += `<button class="more" data-earlier="${s.id}">Show previous ${Math.min(start,PAGE)}</button>`;
-          html += list.slice(start,end).map(r => treeRow(queryId(s.id,r.index),4,`${r.index+1}. ${r.title || "Empty query"}`)).join("");
+          html += list.slice(start,end).map(r => treeRow(s.kind==="mlph" ? playlistId(s.id,r.index) : queryId(s.id,r.index),s.kind==="mlph" ? 3 : 4,`${r.index+1}. ${r.title || (s.kind==="mlph" ? "Untitled playlist" : "Empty query")}`)).join("");
           if (end<list.length) html += `<button class="more" data-more="${s.id}">Show ${Math.min(PAGE,list.length-end)} more · ${fmt(list.length-end)} left</button>`;
         }
       }
@@ -371,25 +409,50 @@ async function selectNode(id) {
     button.setAttribute("aria-current","true");
   }
   if (!nodes.has(id)) {
-    const isArtist = id.includes("-a-"), isQuery = id.includes("-q-");
-    const [sid,index] = id.split(isArtist ? "-a-" : isQuery ? "-q-" : "-t-");
-    $("selection").textContent = isArtist ? "Loading artist…" : isQuery ? "Loading record…" : "Loading track…";
+    const albumMatch = id.match(/^(s\d+)-al-(\d+)(?:-m-(\d+))?$/);
+    if (albumMatch) {
+      const [,sid,index] = albumMatch;
+      $("selection").textContent = "Loading album…";
+      $("properties").replaceChildren();
+      $("range").textContent = $("hex").textContent = "";
+      try {
+        const album = await getJSON(`/api/albums/detail?section=${sid}&index=${index}`);
+        if (ticket!==selectionTicket) return;
+        const aid = albumId(sid,album.index), title = album.title || "Untitled album";
+        nodes.set(aid,{title,path:`Body / ${nodes.get(sid).title}`,type:"miah",
+          start:album.offset,size:album.size,window:album.size,groups:{"Album fields":album.fields}});
+        for (const child of album.children) {
+          nodes.set(`${aid}-m-${child.index}`,{title:`mhoh ${child.type}`,path:`Body / ${nodes.get(sid).title} / ${title}`,
+            type:"mhoh",start:child.offset,size:child.size,window:child.size,groups:{"Metadata fields":child.fields}});
+        }
+        if (!nodes.has(id)) throw new Error("unknown album metadata");
+      } catch {
+        if (ticket===selectionTicket) $("selection").textContent = "Album unavailable. Select it again to retry.";
+        return;
+      }
+      renderInspector(nodes.get(id));
+      showHex();
+      return;
+    }
+    const isArtist = id.includes("-a-"), isQuery = id.includes("-q-"), isPlaylist = id.includes("-p-");
+    const [sid,index] = id.split(isArtist ? "-a-" : isQuery ? "-q-" : isPlaylist ? "-p-" : "-t-");
+    $("selection").textContent = isArtist ? "Loading artist…" : isQuery ? "Loading record…" : isPlaylist ? "Loading playlist…" : "Loading track…";
     $("properties").replaceChildren();
     $("range").textContent = $("hex").textContent = "";
     try {
-      const t = await getJSON(`/api/${isArtist ? "artists" : isQuery ? "mlqh" : "tracks"}/detail?section=${sid}&index=${index}`);
+      const t = await getJSON(`/api/${isArtist ? "artists" : isQuery ? "mlqh" : isPlaylist ? "playlists" : "tracks"}/detail?section=${sid}&index=${index}`);
       if (ticket!==selectionTicket) return;
       const section = nodes.get(sid);
-      const groups = {[isArtist ? "Artist properties" : isQuery ? "Record properties" : "Track properties"]:[]};
+      const groups = {[isArtist ? "Artist properties" : isQuery ? "Record properties" : isPlaylist ? "Playlist properties" : "Track properties"]:[]};
       for (const field of t.fields) {
-        const name = field.group || (isArtist ? "Artist properties" : isQuery ? "Record properties" : "Track properties");
+        const name = field.group || (isArtist ? "Artist properties" : isQuery ? "Record properties" : isPlaylist ? "Playlist properties" : "Track properties");
         (groups[name] ||= []).push(field);
       }
-      nodes.set(id,{title:t.title||(isArtist ? "Unnamed artist" : isQuery ? "Unnamed record" : "Untitled"),
-        path:`Body / ${section.title} / ${isArtist ? "Artist" : isQuery ? "miqh" : "Track"} Records / #${t.index+1}`,
-        type:isArtist ? "miih" : isQuery ? "miqh" : "mith", start:t.offset, size:t.size, window:t.size, groups});
+      nodes.set(id,{title:t.title||(isArtist ? "Unnamed artist" : isQuery ? "Unnamed record" : isPlaylist ? "Untitled playlist" : "Untitled"),
+        path:`Body / ${section.title} / ${isArtist ? "Artist" : isQuery ? "miqh" : isPlaylist ? "Playlist" : "Track"} Records / #${t.index+1}`,
+        type:isArtist ? "miih" : isQuery ? "miqh" : isPlaylist ? "miph" : "mith", start:t.offset, size:t.size, window:t.size, groups});
     } catch {
-      if (ticket===selectionTicket) $("selection").textContent = (isArtist ? "Artist" : isQuery ? "Record" : "Track")+" unavailable. Select it again to retry.";
+      if (ticket===selectionTicket) $("selection").textContent = (isArtist ? "Artist" : isQuery ? "Record" : isPlaylist ? "Playlist" : "Track")+" unavailable. Select it again to retry.";
       return;
     }
   }
