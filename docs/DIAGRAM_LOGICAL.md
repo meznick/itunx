@@ -30,7 +30,7 @@ flowchart TB
     MITH --> MHOH_T["mhoh* · 16 B headers<br/>string fields · types 2..60"]
 
     MSDH --> MLPH["mlph · list header"]
-    MLPH --> MIPH["miph · hlen=3500<br/>payload не разбирается"]
+    MLPH --> MIPH["miph · hlen=3500<br/>mhoh и mtph"]
     MIPH --> MTPH["mtph* · 84 B<br/>член плейлиста"]
     MIPH --> MHOH_P["mhoh*"]
 
@@ -46,7 +46,8 @@ flowchart TB
     MSDH --> MLRH["mlrh · header_len=92"]
     MLRH --> MPRH["mprh* · 24 B"]
 
-    MSDH --> STSH["stsh · 96 B<br/>пустой payload"]
+    MSDH --> STSH["stsh · 96 B<br/>mhoh 900/901 при наличии"]
+    STSH --> MHOH_ST["mhoh* · cloud state"]
 
     MSDH -->|сырой payload| RAWXML["raw_xml · subtype 19<br/>сырой XML plist"]
     MSDH -->|сырой payload| RAWFILE["raw_file · subtype 4<br/>сырой URI / путь"]
@@ -94,15 +95,13 @@ flowchart TB
   @0xDC) + цепочка `mhoh` с 16-байтными заголовками (типы 2..60; текстовые
   типы 2/3/4/5/8/11/12/13/14/27/30/31/32, остальные непрозрачны).
 - **`miph`** (`mlph`, `hlen=3500`) — запись плейлиста: `mtph` (84 B на
-  члена) и `mhoh` лежат внутри payload; парсер `miph` не разбирает и держит
-  байты непрозрачными.
+  члена) и `mhoh` разбираются; неизвестные поля заголовков сохраняются.
 - **`mlqh`** (`header_len=112`) — состояние `PlayQueueManager`, `mhoh` type 700 (plist с
   `play-filter-info`) + записи `miqh` (`hlen=0xE4`), каждая с парой
   `mhoh` 702/703 (UTF-16 текст).
 - **`mlsh`** (`header_len=44`) — `msph` (`header_len=48`), внутри `mhoh`
   type 800 — XML plist настроек.
-- **`mlrh`** (`header_len=92`) — записи `mprh` по 24 B; семантика не
-  разобрана.
-- **`stsh`** — 96 B нулевого payload (пустая секция).
+- **`mlrh`** (`header_len=92`) — записи активности плейлистов `mprh` по 24 B (статический анализ, `re-results.md`, Round 4).
+- **`stsh`** — в тестовой медиатеке пустая секция; формат допускает mhoh 900/901 (статический анализ, `re-results.md`, Round 3).
 - **`raw_xml` / `raw_file`** — `RAW_SUBTYPES`: payload без child-магии,
   дочерних записей нет.

@@ -18,9 +18,9 @@
    обоих `mlth` (основной + purchased).
 3. **Секции** (`app/sections/`): `MSDH` — фрейм секции; по subtype парсит
    внутренние `MFDH` (16), `MHGH` (12), `MLAH` (9), `MLIH` (11) и `MLTH` (1 и 13). Остальные subtypes
-   (mlph/stsh/mlsh/mlrh, raw- и unknown-) держат payload
+   (raw- и unknown-) держат payload
    в `Raw`-контейнере; `MLTH` предоставляет записи через `items`/`first_item`,
-   а `MSDH.item_offsets()` пока обходит неразобранный `mlph`. Секция хранит только собственные
+   а `MSDH.item_offsets()` обходит записи `mlph`. Секция хранит только собственные
    байты (заголовок в `raw`, payload — в контейнере дочерней секции),
    ссылки на всё тело `.itl` нет: обход идёт по собственному payload
    с пересчётом в абсолютные смещения тела.
@@ -138,9 +138,8 @@ msdh, mfdh) — с `header_len`, у записей (mith, mhoh, miah) — с
    открыто, должен ли писатель держать их в синке (parser.py:308).
    Наблюдение 2026-12-17: на живой библиотеке этот plist лежит в `mhgh`
    mhoh 514, а не в `mfdh` (см. [DIAGRAM_LOGICAL.md](DIAGRAM_LOGICAL.md)).
-3. Неразобранные секции: mlph/miph, stsh,
-   mlsh, mlrh; в webapp они честно помечены («Unexplored» / «miph layout
-   not parsed yet»).
+3. Частично разобраны поля mlph/miph, stsh,
+   mlsh и mlrh; семантика большинства полей остаётся неизвестной.
 4. Гипотезы без кросс-чека: mhoh 6 (sort_name?), 60 (owner_name?); имя
    библиотеки mhgh-508; mfdh 0x40/0x50 за первым словом.
 5. mhoh-типы 18/22/28/29/33/34/43/46/52/59 — есть в живой библиотеке,

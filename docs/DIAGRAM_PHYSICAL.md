@@ -65,6 +65,6 @@ flowchart TB
 - **`raw_xml` (subtype 19) и `raw_file` (subtype 4)** — `RAW_SUBTYPES`:
   payload без child-магии. В живой библиотеке `raw_xml` — пустой plist
   `<dict/>`, `raw_file` — URI папки медиатеки `file://localhost//…`.
-- **`stsh`** — 96 B нулевого payload, ничего не содержит.
+- **`stsh`** — в тестовой медиатеке заголовок 96 B без дочерних элементов; формат допускает mhoh 900/901 (см. `re-results.md`, Round 3).
 - Индексы `msdh[0]..msdh[13]` — порядок обхода в живой библиотеке
   iTunes 12.13; число фреймов равно `msdh_count` из конверта.
