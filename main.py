@@ -41,7 +41,7 @@ if str(ROOT) not in sys.path:
 
 from app.sections.mith import MITH
 from app.sections.mlth import MLTH
-from app.sections.mlqh import MIQH, parse_play_filter
+from app.sections.mlqh import MIQH, parse_play_filter, parse_slst
 from app.sections.mhoh import MHOH
 
 if TYPE_CHECKING:
@@ -78,6 +78,7 @@ COUNT_LABELS = {
     ("mlqh", None): "records",
     ("mlph", 2): "playlists",
     ("mlph", 14): "items",
+    ("mlrh", None): "records",
 }
 
 SECTION_TITLES = {
@@ -85,10 +86,10 @@ SECTION_TITLES = {
     "mhgh": "Library Info",
     "mlah": "Albums",
     "mlih": "Artists",
-    "mlqh": "mlqh Section",
-    "stsh": "stsh Section",
-    "mlsh": "mlsh Section",
-    "mlrh": "mlrh Section",
+    "mlqh": "Play Queue History",
+    "stsh": "Cloud Sync State",
+    "mlsh": "Podcast Settings",
+    "mlrh": "Playlist Activity History",
     "raw_xml": "Raw XML Blob",
     "raw_file": "Raw File Blob",
 }
@@ -118,12 +119,12 @@ SECTION_CONTENTS = {
     "mlph": [
         "miph playlist records",
         "Membership entries and smart-playlist criteria",
-        "miph layout not parsed yet",
+        "miph records with metadata and track references",
     ],
     "mlqh": ["Play queue history and query filter state"],
-    "stsh": ["Unexplored section"],
-    "mlsh": ["Unexplored section"],
-    "mlrh": ["Unexplored section"],
+    "stsh": ["Love cache and play activity state"],
+    "mlsh": ["Podcast folder settings"],
+    "mlrh": ["Playlist activity records"],
     "raw_xml": ["Embedded XML payload"],
     "raw_file": ["Embedded file payload"],
 }
@@ -448,7 +449,7 @@ def track_entry(position: int, item: MITH) -> dict:
     }
 
 
-def artist_mhoh_fields(child, artist_offset: int) -> list[dict]:
+def artist_mhoh_fields(child, artist_offset: int, show_payload: bool = False) -> list[dict]:
     """Поля mhoh с диапазонами относительно родительской записи miih."""
     relative = child.offset - artist_offset
     group = f"mhoh {child.type}"
@@ -462,7 +463,15 @@ def artist_mhoh_fields(child, artist_offset: int) -> list[dict]:
     add("Header length", str(child.header_len), relative + 4, 4)
     add("Total length", str(child.total_len), relative + 8, 4)
     add("Type", str(child.type), relative + 12, 4)
-    if child.header_len > 16:
+    if show_payload and child.header_len >= 24:
+        add("Header value +0x10 (meaning uncertain)",
+            str(struct.unpack_from('<I', child.raw, 16)[0]), relative + 16, 4)
+        add("Header value +0x14 (meaning uncertain)",
+            str(struct.unpack_from('<I', child.raw, 20)[0]), relative + 20, 4)
+        if child.header_len > 24:
+            add("Unknown header bytes", f"{child.header_len - 24} B", relative + 24,
+                child.header_len - 24, True)
+    elif child.header_len > 16:
         add("Unknown header bytes", f"{child.header_len - 16} B", relative + 16,
             child.header_len - 16, True)
     payload = relative + child.header_len
@@ -470,14 +479,15 @@ def artist_mhoh_fields(child, artist_offset: int) -> list[dict]:
         add("Encoding", str(child.encoding), payload, 4)
         add("Text byte length", str(child.data_len), payload + 4, 4)
         add("Text header bytes", "8 B", payload + 8, 8, True)
-        label = {400: "Artist name", 401: "Artist string", 702: "Search query", 703: "Matched artist and album"}.get(child.type, "Text")
+        label = {300: "Album name", 301: "Artist", 302: "Album artist", 400: "Artist name", 401: "Artist string", 702: "Search query", 703: "Matched artist and album"}.get(child.type, "Text")
         add(label, child.value, child.data_offset - artist_offset, child.data_len)
-    elif child.type in (402, 700):
+    elif child.type in (109, 402, 700, 800, 900, 901):
         try:
             plist = (parse_play_filter(child.raw[child.header_len:]) if child.type == 700
                      else plistlib.loads(child.raw[child.header_len:]))
         except (ValueError, TypeError, OverflowError, plistlib.InvalidFileException, ExpatError):
-            add("Unparsed plist payload", f"{child.payload_len} B", payload, child.payload_len, True)
+            if not show_payload:
+                add("Unparsed plist payload", f"{child.payload_len} B", payload, child.payload_len, True)
         else:
             add("Decoded property list" if child.type == 700 else "Property list",
                 json.dumps(plist, ensure_ascii=False, default=str),
@@ -488,8 +498,25 @@ def artist_mhoh_fields(child, artist_offset: int) -> list[dict]:
                 url = store.get("url") if isinstance(store, dict) else None
                 if isinstance(url, str):
                     add("Artwork URL (in plist)", url, payload, child.payload_len)
-    elif child.payload_len:
+    elif child.type == 101 and show_payload:
+        try:
+            criteria = parse_slst(child.raw[child.header_len:])
+        except ValueError:
+            pass
+        else:
+            add("Smart Criteria · SLst", json.dumps(criteria, ensure_ascii=False), payload, child.payload_len)
+    elif child.payload_len and not show_payload:
         add("Unparsed payload", f"{child.payload_len} B", payload, child.payload_len, True)
+    if show_payload and child.value is None:
+        for field in child.playlist_fields:
+            add(field['label'], str(field['value']), payload + field['offset'], field['length'])
+        raw_payload = child.raw[child.header_len:]
+        if raw_payload:
+            preview = raw_payload[:64].hex(' ')
+            suffix = f" … ({len(raw_payload)} B; select to view bytes)" if len(raw_payload) > 64 else ""
+            add("Payload · hex", preview + suffix, payload, len(raw_payload))
+        else:
+            add("Payload", "Empty", payload, 0)
     return fields
 
 
@@ -712,6 +739,62 @@ class Explorer:
                 "offset": sec.offset + sec.header_len + artist.offset,
                 "size": artist.total_len, "fields": fields}
 
+    def album_detail(self, section: int, position: int) -> dict:
+        sec = self.itl.inner_sections[section]
+        album = sec.inner_sections[0].inner_sections[position]
+        fields = [
+            {"label": "Magic", "value": "miah", "offset": 0, "length": 4},
+            {"label": "Header length", "value": str(album.header_len), "offset": 4, "length": 4},
+            {"label": "Record length", "value": str(album.total_len), "offset": 8, "length": 4},
+            {"label": "Child count", "value": str(album.child_count), "offset": 12, "length": 4},
+            {"label": "Album ID", "value": str(album.album_id), "offset": 16, "length": 4},
+            {"label": "Album PID", "value": f"{album.album_pid:016X}", "offset": 20, "length": 8},
+            {"label": "Compilation flag", "value": str(album.compilation), "offset": 29, "length": 1},
+            {"label": "Rating", "value": str(album.rating), "offset": 40, "length": 1},
+            {"label": "Rating flag", "value": str(album.rating_flag), "offset": 41, "length": 1},
+        ]
+        fields = [field for field in fields if field["offset"] + field["length"] <= album.header_len]
+        for offset, length in ((28, 1), (30, 2), (32, 8), (42, max(0, album.header_len - 42))):
+            length = min(length, max(0, album.header_len - offset))
+            if length:
+                fields.append({"label": f"Unknown header bytes +0x{offset:02X}", "value": f"{length} B",
+                               "offset": offset, "length": length, "unknown": True})
+        children = [{"index": i, "type": child.type, "offset": sec.offset + sec.header_len + child.offset,
+                     "size": child.total_len, "fields": artist_mhoh_fields(child, child.offset)}
+                    for i, child in enumerate(album.inner_sections)]
+        return {"index": position, "title": album.strings.get("album", ""),
+                "offset": sec.offset + sec.header_len + album.offset,
+                "size": album.total_len, "fields": fields, "children": children}
+
+    def playlist_detail(self, section: int, position: int) -> dict:
+        sec = self.itl.inner_sections[section]
+        record = sec.inner_sections[0].inner_sections[position]
+        fields = [
+            {"label": "Magic", "value": "miph", "offset": 0, "length": 4},
+            {"label": "Header length", "value": str(record.header_len), "offset": 4, "length": 4},
+            {"label": "Record length", "value": str(record.total_len), "offset": 8, "length": 4},
+        ]
+        for label, value, offset, length in (
+            ("Kind", record.kind, 12, 4), ("Playlist PID", record.pid, 432, 8),
+            ("Parent playlist PID", record.parent_pid, 520, 8),
+            ("Distinguished kind", record.distinguished_kind, 0x239, 4),
+        ):
+            if value is not None:
+                fields.append({"label": label, "value": f"{value:016X}" if length == 8 else str(value),
+                               "offset": offset, "length": length})
+        title = ""
+        members = 0
+        for child in record.inner_sections:
+            if isinstance(child, MHOH):
+                if child.type == 100 and child.value is not None:
+                    title = child.value
+                fields.extend(artist_mhoh_fields(child, record.offset, show_payload=True))
+            else:
+                members += 1
+        fields.append({"label": "Track references", "value": str(members), "offset": None, "length": 0})
+        return {"index": position, "title": title, "offset": sec.offset + sec.header_len + record.offset,
+                "size": record.total_len, "fields": fields}
+
     def query_records(self, section: int) -> list[MIQH]:
         return [r for r in self.itl.inner_sections[section].inner_sections[0].inner_sections
                 if isinstance(r, MIQH)]
@@ -838,10 +921,10 @@ class Explorer:
         for index, sec in enumerate(self.itl.inner_sections):
             category = CATEGORIES.get(sec.kind, "other")
             item_count = None
-            if sec.kind in ("mlth", "mlah", "mlih", "mlqh"):
+            if sec.kind in ("mlth", "mlah", "mlih", "mlqh", "mlph", "mlsh", "mlrh"):
                 item_count = sec.inner_sections[0].item_count
-            elif sec.kind == "mlph" and sec.child is not None:
-                item_count = struct.unpack_from("<I", sec.inner_sections[0].raw, 8)[0]
+            elif sec.kind == "stsh":
+                item_count = sec.inner_sections[0].child_count
 
             first_item = self._first_item(index)
             record_header_len = None
@@ -871,6 +954,17 @@ class Explorer:
                     if rng is not None:
                         field["first_offset"], field["first_length"] = rng
                     fields.append(field)
+            elif sec.kind == "mlah":
+                block = sec.inner_sections[0]
+                base = sec.offset + sec.header_len
+                for name, value, off in (("Magic", "mlah", 0), ("Header length", str(block.header_len), 4),
+                                         ("Album count", str(block.item_count), 8),
+                                         ("Unknown +0x0C", str(block.unknown_0C), 12)):
+                    fields.append({"name": name, "value": value, "first_offset": base + off,
+                                   "first_length": 4, "unknown": off == 12})
+                if block.header_len > 16:
+                    fields.append({"name": "Unknown header bytes", "value": f"{block.header_len - 16} B",
+                                   "first_offset": base + 16, "first_length": block.header_len - 16, "unknown": True})
             elif sec.kind == "mlqh":
                 block = sec.inner_sections[0]
                 base = sec.header_len
@@ -901,6 +995,27 @@ class Explorer:
                         for entry in artist_mhoh_fields(child, 0):
                             fields.append({**entry, "name": entry["label"], "first_offset": sec.offset + base + entry["offset"],
                                            "first_length": entry["length"]})
+            elif sec.kind in ("mlph", "mlsh", "mlrh", "stsh"):
+                block = sec.inner_sections[0]
+                base = sec.offset + sec.header_len
+                for name, value, off in (("Magic", sec.kind, 0), ("Header length", str(block.header_len), 4)):
+                    fields.append({"name": name, "value": value, "first_offset": base + off, "first_length": 4})
+                if sec.kind == "stsh":
+                    if block.total_len is not None:
+                        fields.append({"name": "Value +0x08 (meaning uncertain)", "value": str(block.total_len), "unknown": True, "first_offset": base + 8, "first_length": 4})
+                    if block.child_count is not None:
+                        fields.append({"name": "Metadata count", "value": str(block.child_count), "first_offset": base + 12, "first_length": 4})
+                    for child in block.inner_sections:
+                        for entry in artist_mhoh_fields(child, 0):
+                            fields.append({**entry, "name": entry["label"], "first_offset": base + entry["offset"], "first_length": entry["length"]})
+                else:
+                    fields.append({"name": "Record count", "value": str(block.item_count), "first_offset": base + 8, "first_length": 4})
+                    if block.inner_sections:
+                        rec = block.inner_sections[0]
+                        for name, value, off, length in (("First record magic", rec.magic.decode("ascii", "replace"), 0, 4), ("First record header length", str(rec.header_len), 4, 4)):
+                            fields.append({"name": name, "value": value, "first_offset": base + rec.offset + off, "first_length": length})
+                        if sec.kind == "mlph" and rec.pid is not None:
+                            fields.append({"name": "First playlist PID", "value": f"{rec.pid:016X}", "first_offset": base + rec.offset + 432, "first_length": 8})
             elif sec.kind == "mfdh" and len(sec.inner_sections) > 0:
                 mfdh = sec.inner_sections[0]
                 for entry in build_mfdh_fields(mfdh):
@@ -908,6 +1023,51 @@ class Explorer:
                     field["first_offset"] = sec.offset + sec.header_len + entry["offset"]
                     field["first_length"] = entry["length"]
                     fields.append(field)
+
+            nested_records = []
+            if sec.kind == "mlsh":
+                base = sec.offset + sec.header_len
+                for position, rec in enumerate(sec.inner_sections[0].inner_sections):
+                    record_fields = [
+                        {"label": "Magic", "value": "msph", "offset": 0, "length": 4},
+                        {"label": "Header length", "value": str(rec.header_len), "offset": 4, "length": 4},
+                        {"label": "Total length", "value": str(rec.total_len), "offset": 8, "length": 4},
+                    ]
+                    if rec.child_count is not None:
+                        record_fields.append({"label": "Metadata count", "value": str(rec.child_count), "offset": 12, "length": 4})
+                    if rec.header_len > 16:
+                        record_fields.append({"label": "Unknown header bytes", "value": f"{rec.header_len - 16} B", "offset": 16, "length": rec.header_len - 16, "unknown": True})
+                    children = [{"id": f"s{index}-ms-{position}-m-{child_index}",
+                                 "type": child.type, "offset": base + child.offset,
+                                 "size": child.total_len,
+                                 "fields": artist_mhoh_fields(child, child.offset)}
+                                for child_index, child in enumerate(rec.inner_sections)]
+                    nested_records.append({"id": f"s{index}-ms-{position}", "index": position,
+                                           "offset": base + rec.offset, "size": rec.total_len,
+                                           "fields": record_fields, "children": children})
+            elif sec.kind == "mlrh":
+                base = sec.offset + sec.header_len
+                for position, rec in enumerate(sec.inner_sections[0].inner_sections):
+                    record_fields = [
+                        {"label": "Magic", "value": "mprh", "offset": 0, "length": 4},
+                        {"label": "Header length", "value": str(rec.header_len), "offset": 4, "length": 4},
+                    ]
+                    parsed_end = 8
+                    if rec.timestamp is not None:
+                        date = mac_epoch_to_dt(rec.timestamp).strftime("%Y-%m-%d %H:%M:%S")
+                        record_fields.append({"label": "Timestamp (since 1904)", "value": f"{date} ({rec.timestamp})", "offset": 8, "length": 4})
+                        parsed_end = 12
+                    if rec.counter is not None:
+                        record_fields.append({"label": "Playlist counter (meaning uncertain)", "value": str(rec.counter), "offset": 12, "length": 4})
+                        parsed_end = 16
+                    if rec.handler_id is not None:
+                        record_fields.append({"label": "Handler ID", "value": f"0x{rec.handler_id:016X}", "offset": 16, "length": 8})
+                        parsed_end = 24
+                    if rec.header_len > parsed_end:
+                        record_fields.append({"label": "Unknown header bytes", "value": f"{rec.header_len - parsed_end} B", "offset": parsed_end, "length": rec.header_len - parsed_end, "unknown": True})
+                    nested_records.append({"id": f"s{index}-mr-{position}", "index": position,
+                                           "offset": base + rec.offset, "size": rec.total_len,
+                                           "fields": record_fields, "children": []})
 
             out.append(
                 {
@@ -935,6 +1095,7 @@ class Explorer:
                     "first_record_end": first_record_end,
                     "record_header_len": record_header_len,
                     "fields": fields,
+                    "nested_records": nested_records,
                 }
             )
         return out
@@ -994,6 +1155,60 @@ class Explorer:
             return "file", 0, self.header.header_len, None
         if node == "body":
             return "body", 0, len(self.body), None
+
+        album_match = re.fullmatch(r"s(\d+)-al-(\d+)(?:-m-(\d+))?", node)
+        if album_match:
+            index, position = map(int, album_match.group(1, 2))
+            if index >= len(self.itl.inner_sections):
+                raise KeyError(node)
+            sec = self.itl.inner_sections[index]
+            if sec.kind != "mlah" or position >= len(sec.inner_sections[0].inner_sections):
+                raise KeyError(node)
+            record = sec.inner_sections[0].inner_sections[position]
+            if album_match.group(3) is not None:
+                child_index = int(album_match.group(3))
+                if child_index >= len(record.inner_sections):
+                    raise KeyError(node)
+                record = record.inner_sections[child_index]
+            return "body", sec.offset + sec.header_len + record.offset, record.total_len, sec
+
+        history_match = re.fullmatch(r"s(\d+)-mr-(\d+)", node)
+        if history_match:
+            index, position = map(int, history_match.groups())
+            if index >= len(self.itl.inner_sections):
+                raise KeyError(node)
+            sec = self.itl.inner_sections[index]
+            if sec.kind != "mlrh" or position >= len(sec.inner_sections[0].inner_sections):
+                raise KeyError(node)
+            record = sec.inner_sections[0].inner_sections[position]
+            return "body", sec.offset + sec.header_len + record.offset, record.total_len, sec
+
+        podcast_match = re.fullmatch(r"s(\d+)-ms-(\d+)(?:-m-(\d+))?", node)
+        if podcast_match:
+            index, position = map(int, podcast_match.group(1, 2))
+            if index >= len(self.itl.inner_sections):
+                raise KeyError(node)
+            sec = self.itl.inner_sections[index]
+            if sec.kind != "mlsh" or position >= len(sec.inner_sections[0].inner_sections):
+                raise KeyError(node)
+            record = sec.inner_sections[0].inner_sections[position]
+            if podcast_match.group(3) is not None:
+                child_index = int(podcast_match.group(3))
+                if child_index >= len(record.inner_sections):
+                    raise KeyError(node)
+                record = record.inner_sections[child_index]
+            return "body", sec.offset + sec.header_len + record.offset, record.total_len, sec
+
+        playlist_match = re.fullmatch(r"s(\d+)-p-(\d+)", node)
+        if playlist_match:
+            index, position = map(int, playlist_match.groups())
+            if index >= len(self.itl.inner_sections):
+                raise KeyError(node)
+            sec = self.itl.inner_sections[index]
+            if sec.kind != "mlph" or position >= len(sec.inner_sections[0].inner_sections):
+                raise KeyError(node)
+            record = sec.inner_sections[0].inner_sections[position]
+            return "body", sec.offset + sec.header_len + record.offset, record.total_len, sec
 
         query_match = re.fullmatch(r"s(\d+)-q-(\d+)", node)
         if query_match:
@@ -1165,6 +1380,58 @@ def create_app(itl_path: str | Path = DEFAULT_ITL) -> FastAPI:
         if sec.kind != "mlih" or index >= len(sec.inner_sections[0].inner_sections):
             raise HTTPException(status_code=404, detail="unknown artist")
         return explorer.artist_detail(section_index, index)
+
+    def album_section(section: str) -> int:
+        match = re.fullmatch(r"s(\d+)", section)
+        if not match or int(match[1]) >= len(explorer.itl.inner_sections):
+            raise HTTPException(status_code=404, detail="unknown section")
+        index = int(match[1])
+        if explorer.itl.inner_sections[index].kind != "mlah":
+            raise HTTPException(status_code=404, detail="unknown section")
+        return index
+
+    @app.get("/api/albums/index")
+    def api_album_index(section: str) -> dict:
+        records = explorer.itl.inner_sections[album_section(section)].inner_sections[0].inner_sections
+        return {"records": [{"index": i, "title": record.strings.get("album", ""),
+                             "children": [{"index": j, "type": child.type}
+                                          for j, child in enumerate(record.inner_sections)]}
+                            for i, record in enumerate(records)]}
+
+    @app.get("/api/albums/detail")
+    def api_album_detail(section: str, index: int = Query(ge=0)) -> dict:
+        section_index = album_section(section)
+        records = explorer.itl.inner_sections[section_index].inner_sections[0].inner_sections
+        if index >= len(records):
+            raise HTTPException(status_code=404, detail="unknown album")
+        return explorer.album_detail(section_index, index)
+
+    def playlist_section(section: str) -> int:
+        match = re.fullmatch(r"s(\d+)", section)
+        if not match or int(match[1]) >= len(explorer.itl.inner_sections):
+            raise HTTPException(status_code=404, detail="unknown section")
+        index = int(match[1])
+        if explorer.itl.inner_sections[index].kind != "mlph":
+            raise HTTPException(status_code=404, detail="unknown section")
+        return index
+
+    @app.get("/api/playlists/index")
+    def api_playlist_index(section: str) -> dict:
+        sec = explorer.itl.inner_sections[playlist_section(section)]
+        records = []
+        for i, record in enumerate(sec.inner_sections[0].inner_sections):
+            title = next((child.value for child in record.inner_sections
+                          if isinstance(child, MHOH) and child.type == 100 and child.value is not None), "")
+            records.append({"index": i, "title": title})
+        return {"records": records}
+
+    @app.get("/api/playlists/detail")
+    def api_playlist_detail(section: str, index: int = Query(ge=0)) -> dict:
+        section_index = playlist_section(section)
+        records = explorer.itl.inner_sections[section_index].inner_sections[0].inner_sections
+        if index >= len(records):
+            raise HTTPException(status_code=404, detail="unknown playlist")
+        return explorer.playlist_detail(section_index, index)
 
     def query_section(section: str) -> int:
         match = re.fullmatch(r"s(\d+)", section)
