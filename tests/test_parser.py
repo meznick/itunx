@@ -1395,3 +1395,122 @@ class PlayFilterTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ExtraSectionsTests(unittest.TestCase):
+    def test_lists_and_nested_records_roundtrip(self):
+        from app.sections.mlph import MLPH
+        from app.sections.mlsh import MLSH
+        from app.sections.mlrh import MLRH
+        from app.sections.stsh import STSH
+        member = b'mtph' + struct.pack('<II', 28, 28) + bytes(12) + struct.pack('<I', 42)
+        playlist = b'miph' + struct.pack('<II', 12, 12 + len(member)) + member
+        setting = b'msph' + struct.pack('<II', 12, 12)
+        reference = b'mprh' + struct.pack('<I', 24) + bytes(16)
+        for cls, record in ((MLPH, playlist), (MLSH, setting), (MLRH, reference)):
+            data = cls.MAGIC + struct.pack('<II', 12, 1) + record
+            obj = cls(data)
+            obj.verify()
+            self.assertEqual(obj.dump, data)
+            self.assertEqual(obj.item_count, 1)
+        from app.sections.miph import MIPH
+        from app.sections.mtph import MTPH
+        from app.sections.msph import MSPH
+        from app.sections.mprh import MPRH
+        playlist_obj = MLPH(b'mlph' + struct.pack('<II', 12, 1) + playlist)
+        self.assertIsInstance(playlist_obj.inner_sections[0], MIPH)
+        self.assertIsInstance(playlist_obj.inner_sections[0].inner_sections[0], MTPH)
+        self.assertIsInstance(MLSH(b'mlsh' + struct.pack('<II', 12, 1) + setting).inner_sections[0], MSPH)
+        self.assertIsInstance(MLRH(b'mlrh' + struct.pack('<II', 12, 1) + reference).inner_sections[0], MPRH)
+        self.assertEqual(MLPH(b'mlph' + struct.pack('<II', 12, 1) + playlist).inner_sections[0].inner_sections[0].track_id, 42)
+        stsh = STSH(b'stsh' + struct.pack('<I', 8))
+        stsh.verify()
+        self.assertEqual(stsh.dump, b'stsh' + struct.pack('<I', 8))
+
+    def test_rejects_truncated_record(self):
+        from app.sections.mlrh import MLRH
+        with self.assertRaises(ValueError):
+            MLRH(b'mlrh' + struct.pack('<II', 12, 1) + b'mprh' + struct.pack('<I', 24))
+
+class SectionResearchTests(unittest.TestCase):
+    def test_stsh_children_and_unknown_type_roundtrip(self):
+        from app.sections.stsh import STSH
+        one = struct.pack('<4sIII', b'mhoh', 16, 20, 900) + b'abc!'
+        other = struct.pack('<4sIII', b'mhoh', 16, 16, 999)
+        data = struct.pack('<4sIII', b'stsh', 16, 0, 2) + one + other
+        section = STSH(data)
+        self.assertEqual(section.total_len, 0)
+        self.assertEqual(section.child_count, 2)
+        self.assertEqual([x.type for x in section.inner_sections], [900, 999])
+        self.assertEqual(section.inner_sections[1].offset, 36)
+        section.verify()
+        self.assertEqual(section.dump, data)
+        section.child_count = 1
+        with self.assertRaises(ValueError):
+            section.verify()
+
+    def test_stsh_rejects_truncated_child(self):
+        from app.sections.stsh import STSH
+        data = struct.pack('<4sIII', b'stsh', 16, 0, 1) + struct.pack('<4sIII', b'mhoh', 16, 32, 901)
+        with self.assertRaises(ValueError):
+            STSH(data)
+
+    def test_record_fields_and_msph_count(self):
+        from app.sections.miph import MIPH
+        from app.sections.mprh import MPRH
+        from app.sections.msph import MSPH
+        item = MIPH(struct.pack('<4sIII', b'miph', 16, 16, 5))
+        self.assertEqual(item.kind, 5)
+        record = MPRH(struct.pack('<4sIIIQ', b'mprh', 24, 123, 456, 0x123456789abcdef0))
+        self.assertEqual((record.timestamp, record.counter, record.handler_id), (123, 456, 0x123456789abcdef0))
+        metadata = struct.pack('<4sIII', b'mhoh', 16, 16, 800)
+        setting = MSPH(struct.pack('<4sIII', b'msph', 16, 32, 1) + metadata)
+        setting.verify()
+        self.assertEqual(setting.child_count, 1)
+        setting.child_count = 2
+        with self.assertRaises(ValueError):
+            setting.verify()
+
+class PlaylistMetadataTests(unittest.TestCase):
+    @staticmethod
+    def playlist_metadata_fields(kind, data):
+        from app.sections.mhoh import MHOH
+        raw = struct.pack('<4sIII', b'mhoh', 16, 16 + len(data), kind) + data
+        return MHOH(raw).playlist_fields
+
+    def test_smart_info_fields_big_endian(self):
+        data = bytearray(112)
+        data[:4] = bytes([1, 1, 1, 3])
+        struct.pack_into('>I', data, 4, 2)
+        struct.pack_into('>I', data, 8, 25)
+        struct.pack_into('>I', data, 16, 7)
+        values = {f['label']: f for f in self.playlist_metadata_fields(102, data)}
+        self.assertEqual(values['Live updating']['value'], 1)
+        self.assertEqual(values['Limit']['value'], 25)
+        self.assertEqual(values['Selection method (unknown)']['value'], 7)
+        self.assertTrue(values['Selection method (unknown)']['unknown'])
+
+    def test_105_entries_and_108_bounds(self):
+        data = bytearray(32)
+        struct.pack_into('<III', data, 8, 7, 1, 0)
+        struct.pack_into('<BBHII', data, 20, 1, 2, 300, 123, 0)
+        fields = self.playlist_metadata_fields(105, data)
+        values = {f['label']: f for f in fields}
+        self.assertEqual(values['Entry count']['value'], 1)
+        self.assertEqual(values['Entry 1 · scaled value (unknown)']['value'], 300)
+        self.assertEqual(values['Entry 1 · ID (unknown)']['value'], 123)
+        struct.pack_into('<I', data, 12, 100000)
+        self.assertEqual(sum(f['label'].endswith('ID (unknown)') for f in self.playlist_metadata_fields(105, data)), 1)
+        values = self.playlist_metadata_fields(108, struct.pack('<HI', 5, 42))
+        self.assertEqual([x['value'] for x in values], [5, 42])
+
+    def test_mtph_fields(self):
+        from app.sections.mtph import MTPH
+        data = bytearray(84)
+        struct.pack_into('<4sII', data, 0, b'mtph', 84, 84)
+        struct.pack_into('<I', data, 16, 7)
+        struct.pack_into('<I', data, 24, 42)
+        struct.pack_into('<I', data, 32, 3)
+        struct.pack_into('<Q', data, 68, 0x123456789)
+        item = MTPH(bytes(data))
+        self.assertEqual((item.item_id, item.track_id, item.order_index, item.item_guid), (7, 42, 3, 0x123456789))
+        self.assertEqual(item.dump, data)
